@@ -19,6 +19,7 @@ function state() { const s = {version: 'x', generated_at: at, selected: {org: 'o
 const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { raw += d; }); q.on('end', () => {
   const json = (o, code = 200) => { r.writeHead(code, {'Content-Type': 'application/json'}); r.end(JSON.stringify(o)); };
   if (q.url.startsWith('/?')) { const ahead = +new URL(q.url, 'http://x').searchParams.get('ahead') || 0; r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end(`<!doctype html><meta name="viewport" content="width=device-width"><script>window.bad=[];addEventListener('error',e=>bad.push(e.message));addEventListener('unhandledrejection',e=>bad.push('unhandled '+e.reason));{const N=Date.now.bind(Date);Date.now=()=>N()+${ahead};const T=setTimeout,I=setInterval;window.setTimeout=(f,ms,...a)=>T(f,ms>=3e6&&window.quick?ms/900:ms>=900&&!(window.slow&&ms===window.slow)?ms/20:ms,...a);window.setInterval=(f,ms,...a)=>I(f,ms>=5000?ms/20:ms,...a);window.EventSource=function(){return{addEventListener(){}}}}window.FIXTURE=${JSON.stringify(state())}</script><script></script>` + front.server + front.without('dictate.js').replace('var drafts={}', "var drafts=window.DR=JSON.parse(localStorage.dr||'{}');setInterval(function(){localStorage.dr=JSON.stringify(drafts)},50)")); }
+  if (q.url.startsWith('/static/js/lib/auto-moves.js')) { r.setHeader('Content-Type', 'text/javascript; charset=utf-8'); return r.end(require('fs').readFileSync(require('path').join(__dirname, '../../../../static/js/lib/auto-moves.js'))); }
   if (q.url.startsWith('/unlock')) { r.setHeader('Content-Type', 'text/html; charset=utf-8'); return r.end('<!doctype html><script>window.bad=[]</script><p>Sign in</p>'); }
   if (mode === 'signed out' && q.url.startsWith('/api/')) return json({error: 'authentication required'}, 401);
   if (q.url.split('?')[0] === '/api/summary/state') return mode === 'away' ? json({}, 503) : json(state());
@@ -26,7 +27,7 @@ const server = http.createServer((q, r) => { let raw = ''; q.on('data', d => { r
   if (/^\/api\/session\/[^/]+\/output\//.test(q.url) && !/\/gone\./.test(q.url)) { r.writeHead(200, {'Content-Type': 'image/svg+xml'}); return r.end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'); }       // what was uploaded lies with its session, except a file called "gone"
   if (q.method !== 'POST') return json({}, 404);
   if (/\/upload$/.test(q.url)) { json({files: [{filename: 'shed.png', path: '/x/shed.png', rel_path: 'uploads/shed.png', mime: 'image/png', size: 9}]}); return; }
-  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|good|putback|better|cancel|start|resume|restart|stopped\/away|backup\/away)$/.test(path_)) return json({});
+  const body = raw ? JSON.parse(raw) : {}, path_ = q.url; if (!/(message|answer|revert|dismiss|good|putback|better|cancel|start|begin|resume|restart|stopped\/away|backup\/away)$/.test(path_)) return json({});
   tries.push({path: path_, body, mode}); if (mode === 'hang') return;      // what they do gets no reply, while everything else works
   if (mode === 'away') return tries.length % 2 ? json({}, 503) : q.socket.destroy();
   if (mode === 'answers locked' && !path_.endsWith('answer')) return;      // the message gets no reply

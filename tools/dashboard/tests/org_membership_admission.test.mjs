@@ -87,6 +87,8 @@ test('a request on the person\'s other computer is shown here and approved there
       return reply(200, { machines: [
         { machine_pub: HOME, label: 'Home', reachable: true, genesis_id: 'genesis-1', requests: admitted ? [] : [theirs] },
         { machine_pub: 'b'.repeat(64), label: 'Laptop', reachable: false, genesis_id: null, requests: [] },
+        { machine_pub: 'd'.repeat(64), label: 'd'.repeat(12), reachable: false, genesis_id: null, requests: [] },
+        { machine_pub: 'e'.repeat(64), label: 'e'.repeat(12), reachable: false, genesis_id: null, requests: [] },
         { machine_pub: 'c'.repeat(64), label: 'Old', reachable: true, genesis_id: 'another', requests: [{ ...theirs, claim_key: 'x' }] },
       ] });
     }
@@ -106,7 +108,11 @@ test('a request on the person\'s other computer is shown here and approved there
   // Approved from anywhere, so where it lies isn't said: at a laptop's width
   // the line was cut off just there. A computer that's silent has its own line.
   assert.doesNotMatch(root.querySelector('[data-claim]').textContent, /Home/);
-  assert.match(root.textContent, /Laptop doesn't answer. A request may be waiting there./);
+  // One without a name is never called by its id.
+  assert.deepEqual([...root.querySelectorAll('[data-silent-machine]')].map(p => p.textContent), [
+    'Laptop isn’t connected. A request may be waiting there. Turn it on and sign in to Autonomy.',
+    'Another of your computers isn’t connected. A request may be waiting there. Turn it on and sign in to Autonomy.']);
+  assert.doesNotMatch(root.textContent, /dddddddddddd|eeeeeeeeeeee/);
   assert.equal(page.count().text, 1);
   assert.match(root.textContent, /To turn somebody down, deactivate the invitation they came with./);
   // What the newcomer gets is said before the tap and once more in the dialog.

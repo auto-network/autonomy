@@ -97,7 +97,7 @@ async function main(){
   const app2=factory();
   await app2.goToWorkspace();
   await app2.useAssistant();
-  assert.match(app2.assistantError,/could not be used/);
+  assert.match(app2.assistantError,/not accepted/);
   assert.equal(navigated,null);
   assert.equal(app2.assistantOpen,true);
   state.importUsable=null;
@@ -158,7 +158,7 @@ async function main(){
   // 8. Too many in progress is said plainly.
   state.signinStatus=429;
   await app5.startSignin();
-  assert.match(app5.assistantError,/already running/);
+  assert.match(app5.assistantError,/sign-in is open/);
   state.signinStatus=null;
   // 9. Getting started records the finished onboarding once the session
   //    exists, so the Welcome page stops opening by itself; a failed start
@@ -188,7 +188,7 @@ async function main(){
   const app7=factory();
   await app7.justMe();
   assert.equal(app7.orgSkipped,true);
-  assert.match(app7.orgSkipNote,/could not be saved/);
+  assert.match(app7.orgSkipNote,/save/);
   state.onboardingStatus=null;
   // 11. The line about keeping the sign-in is the operator's own sentence.
   const app8=factory();
@@ -222,9 +222,12 @@ async function main(){
   assert.equal(appV.displayNo(3),3);
   assert.equal(appV.displayNo('vault'),4);
   assert.equal(appV.displayNo(5),6);
-  // The question is asked only once a restart obeys it (review,
-  // 2026-12-23): until then the Autonomy Network path explains and stores
-  // nothing, like the others.
+  // The question has its own screen on the network. Switched off, the vault
+  // is only explained and nothing is stored, like on the other ways.
+  assert.equal(appV.vaultAsks(),false);
+  appV.vaultQuestionLive=true;
+  assert.equal(appV.vaultAsks(),true);
+  appV.vaultQuestionLive=false;
   assert.equal(appV.vaultAsks(),false);
   const postsV=calls.filter(c=>c.url==='/api/onboarding/state'&&c.method==='POST').length;
   appV.vaultContinue();
@@ -251,12 +254,9 @@ async function main(){
   // A device setting up from elsewhere isn't "this computer".
   sandbox.location.hostname='localhost';
   const appH=factory();appH.userName='Maya Chen';
-  assert.equal(appH.hereOnlyLabel(),'This computer only');
-  assert.equal(appH.hereOnlyLine(),'Only this machine can open Autonomy. You can change this later.');
+  assert.equal(appH.onItsComputer(),true);
   sandbox.location.hostname='192.168.1.20';
-  assert.equal(appH.hereOnlyLabel(),'Only the computer it runs on');
-  // The line follows the label: from a phone, 'this machine' would be the phone.
-  assert.equal(appH.hereOnlyLine(),'Only the computer Autonomy runs on can open it. You can change this later.');
+  assert.equal(appH.onItsComputer(),false);
   // Copy says what happened.
   appH.signin={code:'ABCD-1234'};
   sandbox.navigator.clipboard={writeText:async()=>{}};
@@ -264,7 +264,7 @@ async function main(){
   assert.equal(appH.signinCopied,'Copied');
   sandbox.navigator.clipboard={writeText:async()=>{throw new Error('denied');}};
   appH.copySigninCode();await new Promise(r=>setTimeout(r,0));
-  assert.match(appH.signinCopied,/Couldn\u2019t copy, select it instead/);
+  assert.match(appH.signinCopied,/Couldn\u2019t copy/);
   // Session images on a new machine (auto-g5pi0): step 6 says so before the
   // launch, and the launch waits for them.
   const appI=factory();appI.assistantReady='codex';
@@ -285,7 +285,7 @@ async function main(){
   state.imagesThrow=false;
   state.images={state:'failed',started_at:null,step:'31/47',reason:'The network was not reachable.',error_end:'...',next_try_at:'2026-12-23T08:05:00Z',tries:1};
   await appI.loadImages();clearTimeout(appI.imagesTimer);
-  assert.match(appI.imagesNextTry(),/^It tries again by itself at /);
+  assert.match(appI.imagesNextTry(),/^Retrying at /);
   state.images={...state.images,next_try_at:null,tries:3};
   await appI.loadImages();
   assert.equal(appI.imagesNextTry(),'');
@@ -295,7 +295,7 @@ async function main(){
   // Nothing is preparing them: Try now answers 503 and says it couldn't start.
   state.tryUnavailable=true;
   await appI.tryImagesNow();clearTimeout(appI.imagesTimer);
-  assert.equal(appI.imagesTryNote,'That couldn\u2019t be started.');
+  assert.equal(appI.imagesTryNote,'Couldn\u2019t start');
   assert.equal(appI.images.reason,'Nothing is preparing them.');
   state.tryUnavailable=false;
   state.images={state:'ready',started_at:null,step:null,reason:null,error_end:null,next_try_at:null,tries:0};
@@ -420,7 +420,7 @@ async function main(){
   state.sessionView={state:'ENDED',start_failure:null};
   const appE=fresh();
   await appE.launchFirstSession();
-  assert.equal(appE.firstFailure,'Your first session ended before it opened.');
+  assert.equal(appE.firstFailure,'Session ended');
   assert.equal(appE.startBusy,false);
   // no answers: after ten the way out stands there
   state.sessionGone=false;
@@ -451,7 +451,7 @@ async function main(){
   // gone
   state.sessionGone=true;const appG=fresh();
   await appG.launchFirstSession();
-  assert.match(appG.startError,/gone/);state.sessionGone=false;
+  assert.match(appG.startError,/not found/);state.sessionGone=false;
   // a dashboard without state/start_failure: as before
   state.sessionView={};fb=finishes();navigated=null;
   const appOld=fresh();

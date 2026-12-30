@@ -196,7 +196,7 @@
       </template>
 
       <p x-show="reading && rows.length > 0" x-cloak class="mb-3 text-sm text-slate-400" data-testid="worktrees-reading">
-        Still reading the worktrees after a restart. The list isn't complete yet.
+        Loading worktrees…
       </p>
       <template x-for="row in unreadRows()" :key="'unread:' + row.session_name + ':' + row.repo_name">
         <p class="mb-2 text-sm text-amber-300" data-testid="worktree-unread"

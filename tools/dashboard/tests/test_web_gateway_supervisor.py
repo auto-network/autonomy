@@ -229,6 +229,30 @@ def test_desired_hostname_leases_come_only_from_targeted_live_settings(monkeypat
     }
 
 
+def test_an_unusable_address_costs_only_itself_and_is_said_once(monkeypatch, caplog):
+    monkeypatch.setattr(sup, "_unusable", set())
+    monkeypatch.setattr(sup, "_discover_orgs", lambda: ["one", "two"])
+    monkeypatch.setattr(sup, "_local_reservation_ids", lambda org: {f"{org}-good", f"{org}-bad", "one-gone"})
+    monkeypatch.setattr(sup.service_publication, "list_reservations", lambda org: [
+        {"reservation_id": f"{org}-{kind}", "state": "active"} for kind in ("bad", "good")]
+        + [{"reservation_id": "one-gone", "state": "active"}] * (org == "one"))
+
+    def hostname(org, reservation):
+        if reservation == "one-bad":
+            raise ValueError("invalid unavailable Service hostname")
+        if reservation == "one-gone":
+            raise sup.service_publication.ServicePublicationError("reservation_not_found", 404)
+        return f"{reservation}.example"
+
+    monkeypatch.setattr(sup.service_gateway, "reservation_hostname", hostname)
+    for _ in range(3):
+        assert sup._desired_hostname_leases() == {
+            "one": {"one-good": "one-good.example"},
+            "two": {"two-bad": "two-bad.example", "two-good": "two-good.example"}}
+    assert sum("one-bad" in record.getMessage() for record in caplog.records) == 1
+    assert not any("one-gone" in record.getMessage() for record in caplog.records)
+
+
 @pytest.mark.asyncio
 async def test_worker_reconciles_hostname_before_certificate_gated_plan():
     order = []

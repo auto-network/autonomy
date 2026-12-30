@@ -13,7 +13,7 @@ import os
 import re
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 from tools.dashboard.plugins.summary import asks, librarian, page_orgs
@@ -786,7 +786,7 @@ def reviewer(org: str):
         return openrouter
     from tools.dashboard.plugins.summary import activity, plan_review
     if on == "plan":
-        return plan_review.PlanFirst(plan_review.PlanRenderer(), openrouter)
+        return plan_review.PlanRenderer()
     return plan_review.SideBySide(openrouter, plan_review.PlanRenderer(), activity.record_comparison,
                                   on_plan=activity.record_plan_call) if openrouter else None
 
@@ -1563,6 +1563,22 @@ def _ended_here(ref: str) -> bool:
 STARTING_S = 300                       # one that says for longer that it is starting is taken to run: it must not miss every message
 
 
+#: Its start waits for the image it runs in (waiting_starts.PHASE), on a new computer for about ten minutes.
+IMAGE_PHASE = "waiting_image"
+
+
+def _waits_for_images(name: str) -> str:
+    """What is being prepared for the start of *name*, in words; '' when it waits for nothing."""
+    try:
+        from tools.dashboard import image_build_worker
+        from tools.dashboard.dao import dashboard_db
+        from tools.dashboard.plugins.summary import quiet
+        row = dashboard_db.get_session(name) or {}
+        return quiet.preparing_words(image_build_worker.state()) if row.get("startup_state") == IMAGE_PHASE else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _starting(name: str) -> bool:
     """Whether this machine is still starting the session *name*."""
     if MOCK or not name:
@@ -1571,7 +1587,8 @@ def _starting(name: str) -> bool:
         from tools.dashboard.dao import dashboard_db
         from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
         row = dashboard_db.get_session(name)
-        return bool(row) and derive_lifecycle_state(row) == "LAUNCHING" and time.time() - float(row.get("created_at") or 0) < STARTING_S
+        return bool(row) and derive_lifecycle_state(row) == "LAUNCHING" \
+            and (row.get("startup_state") == IMAGE_PHASE or time.time() - float(row.get("created_at") or 0) < STARTING_S)
     except Exception:  # noqa: BLE001
         return False
 
@@ -1581,11 +1598,32 @@ def session_name(ref: str) -> str:
     machine doesn't know it."""
     try:
         from tools.dashboard.dao import dashboard_db
+        from tools.dashboard.plugins.getting_started import first as first_text
         name = _here(ref)
         row = dashboard_db.get_session(name) if name else _sessions_everywhere().get(ref)
+        if name and (name == first_text.auto_here() or (row or {}).get("launched_by") == first_text.FIRST_WISH):      # also one that didn't start
+            return first_text.AUTO
         return str((row or {}).get("label") or "")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def auto_of(org: str) -> dict | None:
+    """{ref, figure}: which session on the page is the person's Auto, and the
+    figure they chose for it. Only in their own space, where it works."""
+    if MOCK or org != PERSONAL:
+        return None
+    from tools.dashboard import auto_choice
+    from tools.dashboard.plugins.getting_started import first as first_text
+    name = first_text.auto_here()
+    if not name:
+        return None
+    try:
+        figure = auto_choice.read()["figure"]
+    except Exception:  # noqa: BLE001 — the first figure stands there then
+        logger.warning("summary: the figure of Auto is unreadable", exc_info=True)
+        figure = ""
+    return {"ref": f"{name}@{machine_label()}", "figure": figure}
 
 
 def note_orgs(note: str, named: str = "") -> list[str]:
@@ -1617,8 +1655,32 @@ def document_service():
             read=lambda org, note: graph_ops.note_document(note, org=org), suggest=patient(graph_ops.suggest_wording),
             keep=patient(graph_ops.keep_suggestion), undo=patient(graph_ops.undo_suggestion), me=my_persona, ended=_ended_here,
             starting=lambda ref: _starting(_here(ref)), fresh=lambda ref: _for_document(_here(ref)),
-            aloud=lambda: document_speech().aloud(), reviewed=_reviewed)
+            aloud=lambda: document_speech().aloud(), reviewed=_reviewed, design=_design_shown)
     return _DOCUMENTS
+
+
+_DESIGNS_SHOWN: dict[tuple[str, str], tuple[float, dict | None]] = {}     # {(org, path): (when looked up, what was found)}
+_DESIGN_KEPT_S = 60
+
+
+def _design_shown(org: str, path: str) -> dict | None:
+    """What a note shows of the design at *path*: its picture and its newest
+    version, wherever among the operator's machines it is."""
+    from tools.dashboard.plugins.summary import previews
+    at, found = _DESIGNS_SHOWN.get((org, path), (0.0, None))
+    if time.time() - at < _DESIGN_KEPT_S:
+        return found
+    found = None
+    try:
+        ref = previews.parse(path.replace("/present/", "/design/"))
+        entry = _finder().find(org, ref) if ref and not MOCK else None
+        if entry:
+            shown = previews.for_page(entry)
+            found = {"image": shown["image"], "href": shown["href"], "revision": entry["revision"], "machine": entry["machine"]}
+    except Exception:  # noqa: BLE001 -- the note opens without its picture
+        logger.info("summary: the design %s of a note could not be looked up", path, exc_info=True)
+    _DESIGNS_SHOWN[(org, path)] = (time.time(), found)
+    return found
 
 
 # ---- the review of what sessions write (document_review.py)
@@ -2066,11 +2128,11 @@ def make_workspace(org: str) -> str:
     return org
 
 
-async def _launch(org: str, workspace: str, launched_by: str, text: str | None = None) -> tuple[str, str]:
+async def _launch(org: str, workspace: str, launched_by: str, text: str | None = None, harness: str | None = None) -> tuple[str, str]:
     """(session, "") or ("", why not, in words): one start for all that begins on this page."""
     from tools.dashboard import server, session_presence
     local = session_presence.local_machine()
-    response = await server._create_session_from_body({"project": workspace}, workspace_org=org, primer_text=text, provenance={
+    response = await server._create_session_from_body({"project": workspace, **({"harness": harness} if harness else {})}, workspace_org=org, primer_text=text, provenance={
         "launched_by": launched_by, "home_machine": local.machine_pub if local else "", "launch_op_id": ""})
     said = json.loads(response.body)
     return ("", str(said.get("error") or "")) if response.status_code >= 300 else (said["tmux_name"], "")
@@ -2156,13 +2218,14 @@ def first_session(org: str) -> dict | None:
         return None
 
 
-async def start_with(org: str, text: str, by: str, n: str) -> dict:
+async def start_with(org: str, text: str, by: str, n: str, files: list[dict] | None = None) -> dict:
     """A session of *org*, started with their sentence. The same number again
-    finds the one it started."""
+    finds the one it started. A new user's words are all for Auto, which may
+    be on its way already."""
     from tools.dashboard.plugins.getting_started import first as first_text
     from tools.dashboard.plugins.summary import comments, messages, quiet
     text = (text or "").strip()
-    if not text:
+    if not text and not files:
         return {"status": "rejected", "error": "empty message"}
     if len(text) > messages.TEXT_MAX:
         return {"status": "rejected", "error": f"that is over {messages.TEXT_MAX} characters; nothing was started"}
@@ -2170,6 +2233,9 @@ async def start_with(org: str, text: str, by: str, n: str) -> dict:
         again = await asyncio.to_thread(message_service().sent, org, n, text) if n else None
         if again:
             return again
+        new = await asyncio.to_thread(onboarding, org)
+        if new:
+            return await _to_auto(org, text, by, n, new["ref"].partition("@")[0] if new["state"] in ("starting", "ready") else "", files)
         first = await asyncio.to_thread(first_session, org)
         if first and first["state"] in ("ready", "late"):      # it is there and waits: the words are for it, and no second one starts
             now = comments.iso(time.time())
@@ -2198,6 +2264,112 @@ async def start_with(org: str, text: str, by: str, n: str) -> dict:
     return out
 
 
+async def _to_auto(org: str, text: str, by: str, n: str, name: str, files: list[dict] | None) -> dict:
+    """The sentence of a card, or their own words, for Auto: *name*, or a new
+    one in Getting Started with the text for a first session. Also while the
+    sessions are still being prepared: the start waits for that (waiting_starts)."""
+    from tools.dashboard.plugins.summary import comments
+    name = name or await _start_auto()
+    now = comments.iso(time.time())
+    out = await asyncio.to_thread(functools.partial(
+        message_service().send, org, to=f"{name}@{machine_label()}", text=text, place={"kind": "overview", "ref": "", "about": ""}, by=by,
+        machine_tag=librarian.machine_tag(), files=files, n=n, comment={"until": now, "offered": [], "handed_at": now, "started": True}))
+    _when_running(out["key"], name)
+    return out
+
+
+def onboarding(org: str) -> dict | None:
+    """What stands in the overview's place for a new user (page/first-cards.js):
+    {state: idle | starting | ready | failed, name, figure, ref?, wait?, why?}.
+    As long as Auto is the only one who ever worked for them, whatever others do
+    in an organization they joined, and a day at most once they have written to
+    it. None else, and while no assistant is connected."""
+    if MOCK or org != PERSONAL:
+        return None
+    from tools.dashboard import auto_choice, image_build_worker, launch_failures, personal_profile
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.plugins.getting_started import first as first_text
+    from tools.dashboard.plugins.summary import quiet
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    try:
+        db = dashboard_db.get_conn()
+        if any(db.execute("SELECT 1 FROM tmux_sessions WHERE launched_by IS NOT ? LIMIT 1", (first_text.FIRST_WISH,))):
+            return None                         # somebody else worked on this computer
+        mine = sorted(map(dict, db.execute("SELECT * FROM tmux_sessions")), key=lambda r: r.get("created_at") or 0)
+        if not mine and not (never_a_session(org) and not message_service().current(org) and assistant_connected() is not False):
+            return None
+        wait = quiet.preparing_words(image_build_worker.state())
+
+        def kept(read: Callable[[], str]) -> str:
+            try:
+                return read()
+            except Exception:  # noqa: BLE001 - the page stands without it
+                logger.warning("summary: a part of a new user's page can't be read", exc_info=True)
+                return ""
+        who = {"name": kept(lambda: (str((personal_profile.get_effective_profile() or {}).get("display_name") or "").split() or [""])[0][:24]),
+               "figure": kept(lambda: auto_choice.read()["figure"])}
+        if not mine:
+            return {"state": "idle", **who, **({"wait": wait} if wait else {})}
+        if time.time() - (mine[0].get("created_at") or 0) > quiet.FIRST_DAY_S and message_service().current(org):
+            return None
+        last = mine[-1]
+        state = {"LAUNCHING": "starting", "ACTIVE": "ready", "FAILED": "failed"}.get(derive_lifecycle_state(last))
+        if not state:
+            return None
+        why = launch_failures.shown(last, "FAILED")["reason"] if state == "failed" else ""
+        return {"state": state, **who, "ref": f"{last['tmux_name']}@{machine_label()}", **({"why": why} if why else {}),
+                **({"wait": wait} if wait and state == "starting" else {})}
+    except Exception:  # noqa: BLE001 - the page stands without it
+        logger.warning("summary: how far a new user is can't be told", exc_info=True)
+        return None
+
+
+def _autos_box(ref: str) -> dict:
+    """The box of the page (comments.box) while Auto can't be asked itself: it is on its way, or starts with their words."""
+    auto = {"ref": ref, "label": "Auto"}
+    return {"looks": False, "at_work": 0, "busy": 0, "one": auto, "now_names": [auto] if ref else [], "named": auto, "holder": auto}
+
+
+async def _start_auto() -> str:
+    """Auto's first session, on the assistant they connected; its name. What
+    they wrote to one that didn't start is for this one. CantStart when none can."""
+    from tools.dashboard.plugins.getting_started import first as first_text
+    from tools.dashboard.plugins.summary import quiet
+    name, why = await _launch(PERSONAL, first_text.WORKSPACE, first_text.FIRST_WISH, harness=await asyncio.to_thread(first_text.harness))
+    if not name:
+        logger.warning("summary: Auto didn't start: %s", why)
+        raise quiet.CantStart("Couldn\u2019t start Auto")
+
+    def waiting() -> list[str]:
+        to = f"{name}@{machine_label()}"
+        keys = [k for k, r in message_service().current(PERSONAL) if r.get("delivery") != "delivered" and (r.get("place") or {}).get("kind") == "overview" and r.get("to") != to]
+        for key in keys:
+            message_service().pass_on(PERSONAL, key, to)
+        return keys
+    for key in await asyncio.to_thread(waiting):
+        _when_running(key, name)
+    return name
+
+
+def _when_running(key: str, name: str) -> None:
+    task = asyncio.create_task(_say_when_running(PERSONAL, key, name))
+    _ATTENDING.add(task)
+    task.add_done_callback(_ATTENDING.discard)
+
+
+async def begin_auto() -> dict:
+    """Auto's first session, started by the last button of the set-up. Asked
+    twice, there is one; where somebody has worked, none is started."""
+    global _ASSISTANT
+    async with _STARTING_ONE.setdefault(PERSONAL, asyncio.Lock()):
+        _ASSISTANT = (float("-inf"), None)          # it was connected a moment ago
+        now = await asyncio.to_thread(onboarding, PERSONAL)
+        if not now or now["state"] not in ("idle", "failed"):
+            return {"started": False}
+        await _start_auto()
+        return {"started": True}
+
+
 async def _say_when_running(org: str, key: str, name: str) -> None:
     """The first words, as soon as the session runs; the asks loop keeps trying after that."""
     for _ in range(STARTING_S + 5):
@@ -2217,7 +2389,7 @@ def started_state(ref: str) -> dict:
     if not name:
         return {"state": "has"}
     if _starting(name):
-        return {"state": "starting"}
+        return {"state": "starting", **({"wait": wait} if (wait := _waits_for_images(name)) else {})}
     failed = server._start_failure(dict(dashboard_db.get_session(name) or {})) if not MOCK else None
     return {"state": "failed", "why": str(failed.get("reason") or "")} if failed else {"state": "has"}
 
@@ -2392,10 +2564,14 @@ def my_persona(org: str) -> str:
 
 def who_answers(org: str) -> str:
     """name@machine of the session that answers this dashboard's operator in
-    *org*, or the successor it named itself; '' when nobody was chosen."""
+    *org*, or the successor it named itself; '' when nobody was chosen. A new
+    user has chosen nobody and has only Auto."""
     me = my_persona(org)
     row = answering_store().get(org, me) if me else None
-    return succession().follow_named(org, row["session"]) if row and row.get("session") else ""
+    if row and row.get("session"):
+        return succession().follow_named(org, row["session"])
+    new = onboarding(org) or {}
+    return new["ref"] if new.get("state") in ("starting", "ready") else ""
 
 
 _ANSWERS = None
@@ -2781,7 +2957,7 @@ def live_session_rows(org: str) -> list[dict]:
     this operator). ``ref`` is name@machine, to write to it."""
     import time as _time
     if org == PERSONAL:
-        return []                           # as _present_sessions
+        return _own_live_sessions()         # no presence rows: machines say it to organizations only
     at, rows = _LIVE_SESSIONS.get(org, (float("-inf"), []))
     if _time.monotonic() - at < PRESENCE_S:
         return rows
@@ -2796,6 +2972,23 @@ def live_session_rows(org: str) -> list[dict]:
             for _since, name, p in found]
     _LIVE_SESSIONS[org] = (_time.monotonic(), rows)
     return rows
+
+
+def _own_live_sessions() -> list[dict]:
+    """The same for the person's own space, from this machine's own record. One
+    that belongs to an organization, or to nobody known, is not among them, and
+    neither are host terminals and the dashboard's own jobs."""
+    if MOCK:
+        return []
+    from tools.dashboard.dao import dashboard_db
+    from tools.dashboard.org_identity import session_org_slug
+    from tools.dashboard.session_lifecycle_worker import derive_lifecycle_state
+    from tools.dashboard.plugins.getting_started import first as first_text
+    here, auto = machine_label(), first_text.auto_here()
+    return [{"session": r["tmux_name"], "title": first_text.AUTO if r["tmux_name"] == auto else " ".join(str(r.get("label") or "").split())[:120], "ref": f"{r['tmux_name']}@{here}",
+             "type": str(r.get("type") or ""), "harness": str(r.get("harness") or "claude")}
+            for r in sorted(dashboard_db.get_live_sessions(), key=lambda r: (r.get("created_at") or 0, r["tmux_name"]), reverse=True)
+            if r.get("type") not in NOT_OFFERED and session_org_slug(r) == PERSONAL and derive_lifecycle_state(r) == "ACTIVE"]
 
 
 def _live_sessions(org: str) -> list[dict]:
@@ -3784,10 +3977,16 @@ def _org_state(org: str, seen: dict[str, str] | None, now: float) -> dict:
     calm = {} if any(t.get("asks") or t.get("status") or t.get("asked") for t in out) else {"quiet": {"lately": quiet.lately(over_row, projs, lambda at: now - asks._ts(at)),
                                      **({} if box.get("box") or MOCK else {"start": starts().of(org)})}}
     stopped = stopped_sessions(org, seen)
+    new = onboarding(org) if not over else None
+    if new:
+        calm = {}
+        if "box" in box and not box["box"]:
+            box = {"box": _autos_box(new.get("ref") or "")}
     first = first_session(org) if calm and not over and not talk and not stopped else None
     if first:                                                     # it stands alone: nobody else is at work yet, and nothing is done
         calm, box = {"quiet": {"lately": [], "first": first}}, {"box": None}
-    return ({"id": org, **_org_face(org), **calm, **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
+    auto = auto_of(org)
+    return ({"id": org, **_org_face(org), **({"auto": auto} if auto else {}), **calm, **({"onboarding": new} if new else {}), **({"stopped": stopped} if stopped else {}), **({"overview": over} if over else {}), **({"areas": parts} if parts else {}), **({"talk": talk} if talk else {}), **box, "updated_at": max(stamps) if stamps else asks.now_iso(),
                  "messages": page_messages(org, sent, out),
                  "topics": out or [{
         "id": "quiet", "label": "All", "title": "Nothing waiting",
@@ -3840,14 +4039,14 @@ def build_state(selected: dict | None = None) -> dict:
             one = _only_a_line(org, page_orgs.UNREADABLE, "unreadable")
         if org != PERSONAL:                     # its sessions make no projects, so there is nothing to switch on
             one["unattended"] = org in got.unattended
-        if "trouble" not in one and never_a_session(org):
+        if "trouble" not in one and not one.get("onboarding") and never_a_session(org):
             one["sessions"] = "none"            # else left out: there was one, or it isn't known
         if "trouble" not in one and one.get("unattended") is False and no_project_yet(org):
             one["projects"] = "none"            # the same; asked only where summaries could be offered
         if org != PERSONAL and org in without_keys(got.shown):
             one["joining"] = True
         # Their own space is there from the start; it shows once there is something in it, or where a session runs while none does elsewhere.
-        if org == PERSONAL and orgs and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and not said_there(one) and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
+        if org == PERSONAL and orgs and not one.get("onboarding") and not (one.get("quiet") or {}).get("first") and not one.get("stopped") and not one.get("messages") and not said_there(one) and one["topics"][0]["id"] == "quiet" and "trouble" not in one \
                 and (one.get("sessions") == "none" or any(o.get("sessions") != "none" for o in orgs)):
             continue
         orgs.append(one)
@@ -3860,7 +4059,7 @@ def build_state(selected: dict | None = None) -> dict:
     # It opens where something is: not on an organization without a session while there is one elsewhere.
     # Where the first session's question will stand, where one stopped at work, or where a session was begun with their
     # sentence and hasn't answered yet, as long as nothing else needs them.
-    first = next((o for o in orgs if (o.get("quiet") or {}).get("first") or o.get("stopped") or o["id"] == PERSONAL and any(x.get("started") for x in said_there(o))), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
+    first = next((o for o in orgs if o.get("onboarding") or (o.get("quiet") or {}).get("first") or o.get("stopped") or o["id"] == PERSONAL and any(x.get("started") for x in said_there(o))), None) if not any(t["asks"] for o in orgs for t in o["topics"]) else None
     org0 = next((o for o in orgs if o["id"] == sel.get("org")), first or next((o for o in orgs if o.get("sessions") != "none" and "trouble" not in o), orgs[0]))
     topic0 = next((t for t in org0["topics"] if t["id"] == sel.get("topic")), org0["topics"][0])
     left, disk, backup, signins = setup_left(orgs), disk_warning(), backup_warning(), refused_signins()

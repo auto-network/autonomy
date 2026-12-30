@@ -142,7 +142,7 @@ def test_org_key_404_when_unset(env):
     r = env.get(f"/api/network/org-key?org={ORG}")
     assert r.status_code == 404
     error = r.json()["error"]
-    assert "no signing key" in error
+    assert "doesn't have this organization's key" in error
     # No internal codename or retired-ceremony language reaches the caller.
     assert "C1" not in error and "ceremony" not in error
 

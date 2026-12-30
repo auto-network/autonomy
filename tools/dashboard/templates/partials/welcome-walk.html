@@ -1,0 +1,251 @@
+{# The set-up as a walk of three steps: static/js/pages/welcome-walk.js says
+   which screen stands here. The texts of these screens are settled. Don't
+   change or add one without asking. #}
+{%- macro ico(d) -%}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ d|safe }}</svg>{%- endmacro %}
+{%- set ok = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'|safe %}
+{%- set on = "ready && !comeBack && !fleetEnrollment && !fleetSync"|safe %}
+{# An address in two halves: computer and account, then subdomain and domain. Each stays on one line as long as it fits. #}
+{%- macro bits(halves) -%}<template x-for="(half, i) in {{ halves }}" :key="i"><span class="wk-half"><template x-for="part in half" :key="part.id"><span class="wk-bit"><span :class="['wk-p-' + part.id, part.on ? 'on' : '', part.none ? 'none' : '']" x-text="part.text"></span><span x-show="part.dot">.</span></span></template></span></template>{%- endmacro %}
+{%- macro address(halves) -%}
+<div class="wk-address" data-testid="welcome-address"><small>Your dashboard’s address</small>
+  <b data-testid="welcome-reach-summary">{{ bits(halves) }}</b></div>
+{%- endmacro %}
+{# Why Autonomy itself failed: under the sentence, to read and to copy. #}
+{%- macro fault(when) -%}<details class="ob-tech wk-fault" x-show="faultDetail && ({{ when }})" x-cloak data-testid="welcome-fault"><summary>Technical detail</summary><div x-text="faultDetail"></div><button type="button" class="secondary" @click="copyFault()" x-text="faultCopied ? 'Copied' : 'Copy'"></button></details>{%- endmacro %}
+{# The button of a message: what it does stands in errDo. #}
+{%- macro again(when, does) -%}<button type="button" class="secondary wk-again" x-show="({{ when }}) && errDo" x-cloak data-testid="welcome-error-again" @click="errDo === 'reload' ? location.reload() : ({{ does }})" x-text="errDo === 'reload' ? 'Reload' : 'Try again'"></button>{%- endmacro %}
+{%- macro told() -%}
+<div class="wk-told" x-show="staying() && reachLiveElsewhere()" role="status" data-testid="welcome-address-ready">
+  <b>Your address is ready</b><p x-text="reachSummary()"></p>
+  <button type="button" class="secondary" :disabled="handoffBusy" data-testid="welcome-address-ready-open" @click="openReadyAddress()">Open it</button>
+  <p class="reach-error" x-show="handoffError" x-text="handoffError"></p>{{ again('handoffError', 'goToFinal()') }}{{ fault('handoffError') }}
+</div>
+{%- endmacro %}
+
+<template x-if="{{ on }} && walkScreen() === 'you'">
+  <form class="wk wk-you" data-testid="welcome-step-name" autocomplete="on" @submit.prevent="nameContinue(); walkTop()">
+    <h1>Welcome to <em>Autonomy</em></h1>
+    <p class="wk-lede">Your agentic operating system is now ready.</p>
+    <ul class="wk-points">
+      <li>{{ ico('<path d="M12 3.5l1.9 5.1a2.500 2.500 0 0 0 1.500 1.500l5.100 1.900-5.100 1.900a2.500 2.500 0 0 0-1.500 1.500L12 20.500l-1.900-5.100a2.500 2.500 0 0 0-1.500-1.500L3.500 12l5.100-1.900a2.500 2.500 0 0 0 1.500-1.500z"/>') }}<div><b>Take control of your agents</b><span>Direct a team of superintelligent agents, powered by your existing Claude, ChatGPT and Grok subscriptions.</span></div></li>
+      <li>{{ ico('<path d="M12 6.500C10 5 7 4.500 3.500 4.500v13.500c3.500 0 6.500.500 8.500 2 2-1.500 5-2 8.500-2V4.500C17 4.500 14 5 12 6.500zM12 6.500V20"/>') }}<div><b>Learn and adapt as you go</b><span>A knowledge graph learns your styles and preferences, so agents work the way you want, every time.</span></div></li>
+      <li>{{ ico('<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.500 6.500 0 1 0-4-4z"/><circle cx="16.500" cy="7.500" r="1" fill="currentColor"/>') }}<div><b>Self-sovereign and self-hosted</b><span>Autonomy runs on your own devices, not in the cloud. You host the service, and you hold all the keys.</span></div></li>
+      <li>{{ ico('<rect x="14" y="3" width="7" height="7" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/>') }}<div><b>Free and open source</b><span>Autonomy is an open platform that your agents can customize and grow to meet your every need.</span></div></li>
+    </ul>
+    <h2>Let’s get started</h2>
+    <div class="wk-field"><label for="welcome-name">What’s your name?</label>
+      <input id="welcome-name" data-testid="welcome-name" class="wk-in" autocomplete="name" maxlength="80" x-model="nameDraft"></div>
+    <div class="wk-go"><button type="submit" data-testid="welcome-name-continue" :disabled="!(nameDraft || '').trim()">Continue</button>
+      <button type="button" class="wk-quiet" x-show="!invited" :aria-expanded="secondOpen ? 'true' : 'false'" data-testid="welcome-second-computer-link" @click="secondOpen = !secondOpen">I already use Autonomy on another computer</button>
+      <p class="wk-note" x-show="secondOpen" data-testid="welcome-second-computer-how">On that computer, open <strong>Synchronization</strong> and choose <strong>Add another computer</strong>.</p></div>
+  </form>
+</template>
+
+<!-- The three steps: before the first one, after each, and before Auto. -->
+<template x-if="{{ on }} && walkScreen() === 'meet'">
+  <div class="wk" data-testid="welcome-steps">
+    <div class="wk-hello"><h1><span x-text="walkTitle()[0]"></span><br x-show="!walkDone()[0]"> <em x-text="walkTitle()[1]"></em></h1>
+      <button type="button" class="wk-face" aria-label="Your picture" data-testid="welcome-face" x-show="!walkDone()[0]" @click="walkPicture = true; walkTop()" x-init="$nextTick(() => walkFace($el))"></button></div>
+    <p class="wk-lede" x-show="!walkDone()[0]">Just a few quick steps to get online.</p>
+    {{ told() }}
+    <ol class="wk-steps"><template x-for="row in walkRows()" :key="row.no">
+      <li :class="row.done ? 'ok' : ''" data-testid="welcome-step"><i><span x-show="!row.done" x-text="row.no"></span><span x-show="row.done">{{ ok }}</span></i>
+        <div><b x-text="row.label"></b><template x-for="line in row.lines" :key="line"><span><template x-for="(part, i) in walkLine(line)" :key="i"><span :class="/\s/.test(line) ? '' : 'wk-half'" x-text="part"></span></template></span></template></div></li></template></ol>
+    <section class="wk-upd" x-show="walkDone()[2]" x-cloak data-testid="welcome-software-updates">
+    <label class="wk-tick"><input type="checkbox" data-testid="welcome-update-auto-check" :checked="updatePref.auto_check" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: $event.target.checked, auto_install: $event.target.checked ? updatePref.auto_install : false })"><span>Automatically check for and notify me of updates</span></label>
+    <label class="wk-tick wk-in-it" x-show="updatePref.auto_check"><input type="checkbox" data-testid="welcome-update-auto-install" :checked="updatePref.auto_install" :disabled="updatePrefSaving" @change="saveUpdatePref({ auto_check: true, auto_install: $event.target.checked })"><span>Automatically install updates when available</span></label>
+    <p class="reach-error" x-show="updatePrefError" x-text="updatePrefError" data-testid="welcome-update-pref-error"></p>{{ again('updatePrefError', 'saveUpdatePref(updatePrefNext)') }}{{ fault('updatePrefError') }}</section>
+    <p class="reach-error" x-show="orgSkipNote" x-text="orgSkipNote"></p>
+    <div class="wk-go"><button type="button" data-testid="welcome-steps-continue" :disabled="walkLaunching" @click="walkOn()" x-text="walkLaunching ? 'Launching…' : walkDone()[2] ? 'Launch Auto' : 'Continue'"></button>
+      <p class="wk-note" x-show="walkDone()[2] && assistantLabel(assistantReady)" x-cloak data-testid="welcome-launch-uses" x-text="'Auto uses your ' + assistantLabel(assistantReady) + ' account.'"></p></div>
+    <p class="wk-foot" x-show="walkDone()[2]" x-cloak><a href="https://github.com/auto-network/autonomy/blob/master/LICENSE" target="_blank" rel="noopener">License</a><a href="https://github.com/auto-network/autonomy" target="_blank" rel="noopener">GitHub</a></p>
+  </div>
+</template>
+
+<template x-if="{{ on }} && walkScreen() === 'picture'">
+  <div class="wk" data-testid="welcome-step-picture"><h1>Your <em>picture</em></h1>
+    <div class="ob-picture" data-testid="welcome-picture" x-ref="pictureHost" x-init="$nextTick(() => mountPicture($refs.pictureHost))"></div>
+    <div class="wk-go"><button type="button" data-testid="welcome-picture-done" @click="walkPicture = false; keepBegun(); walkTop()">Done</button></div></div>
+</template>
+
+<!-- ── 1 · how one connects ── -->
+<template x-if="{{ on }} && walkScreen() === 'reach'">
+  <div class="wk" data-testid="welcome-step-reach">
+    <template x-if="homeScreen() === 'way'"><div>
+      <h1>Connecting to<br><em>your dashboard</em></h1>
+      <p class="wk-lede">Choose how you will securely access your agents and your data from anywhere.</p>
+      <div class="wk-cards wk-ways">
+        <button type="button" data-testid="welcome-reach-autonomy" @click="homeWay('autonomy')"><i class="wk-own">{% include "partials/autonomy-icon.html" %}</i><b>Autonomy Network</b><span>Use a public address to reach your dashboard, which also lets you connect, share, and publish content online directly from your own devices.</span></button>
+        <button type="button" data-testid="welcome-reach-tailscale" @click="homeWay('tailscale')"><i><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><g fill-opacity=".34"><circle cx="5" cy="5" r="2.500"/><circle cx="12" cy="5" r="2.500"/><circle cx="19" cy="5" r="2.500"/><circle cx="5" cy="19" r="2.500"/><circle cx="19" cy="19" r="2.500"/></g><circle cx="5" cy="12" r="2.500"/><circle cx="12" cy="12" r="2.500"/><circle cx="19" cy="12" r="2.500"/><circle cx="12" cy="19" r="2.500"/></svg></i><b>Tailscale / Private VPN</b><span>Use a private VPN to connect to your agents. Only devices joined on your private network can access your dashboard. Some sharing and publishing features are disabled.</span></button>
+        <button type="button" data-testid="welcome-reach-local" @click="homeWay('local')"><i>{{ ico('<rect x="4.500" y="5" width="15" height="10.500" rx="1.500"/><path d="M2.500 19h19"/>') }}</i><b>Local machine only</b><span>Your Autonomy Dashboard will operate entirely offline and cannot be accessed remotely. Combine with local inference for top secret projects and research.</span></button>
+      </div></div></template>
+    <template x-if="homeScreen() === 'wait'"><div data-testid="welcome-home-wait"><h1>Choose your <em>address</em></h1><p class="wk-wait">Loading domains…</p></div></template>
+
+    <template x-if="homeScreen() === 'address'"><div data-testid="welcome-reach-names">
+      <h1>Choose your <em>address</em></h1>
+      <div class="wk-address" data-testid="welcome-address"><small>Your dashboard’s address</small>
+        <b data-testid="welcome-reach-opens">{{ bits('homeHalves()') }}</b>
+        <p id="welcome-reach-name-check" role="status" :class="homeTone()" x-show="homeSays()" x-text="homeSays()" data-testid="welcome-reach-name-check"></p></div>
+      <button type="button" class="secondary wk-again" x-show="homeKind === 'free' && reachFreeName && reachNameCheck && reachNameCheck.state === 'taken'" x-cloak data-testid="welcome-reach-free-name" @click="useFreeName()" x-text="'Use ' + reachFreeName"></button>
+      <div class="wk-tabs" role="radiogroup" aria-label="Address">
+        <template x-for="k in [['free', 'Free', ''], ['premium', 'Premium', '$1.99 a year'], ['own', 'Your domain', '']]" :key="k[0]"><button type="button" role="radio" :aria-checked="String(homeKind === k[0])" :data-testid="'welcome-home-' + k[0]" @click="homeTab(k[0])"><b x-text="k[1]"></b><small x-show="k[2]" x-text="k[2]"></small></button></template></div>
+      <template x-if="homeKind === 'free'"><div>
+        <div class="wk-field"><label for="welcome-reach-machine" class="wk-p-machine">Computer name</label>
+          <input id="welcome-reach-machine" class="wk-in" data-testid="welcome-reach-machine" x-model="reachMachine" @input="reachMachineTyped = true; checkReachMachine()" @change="keepBegun()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="wk-field"><label for="welcome-reach-name" class="wk-p-name">Account name</label>
+          <input id="welcome-reach-name" class="wk-in" data-testid="welcome-reach-name" x-model="reachName" @input="reachNameTyped = true; checkReachName()" @change="keepBegun()" @focus="homeFocus = 'name'" @blur="homeFocus = ''" :readonly="homeMine()" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="welcome-reach-name-check"></div>
+        <div class="wk-under" x-show="reachEndings().length > 1" data-testid="welcome-reach-under">
+          <div class="wk-field"><label for="welcome-reach-word" class="wk-p-word">Subdomain</label>
+            <select id="welcome-reach-word" class="wk-in" data-testid="welcome-reach-word" :disabled="homeMine()" @focus="homeFocus = 'word'" @blur="homeFocus = ''" @change="chooseEnding($event.target.value + '.' + homeBase())">
+              <template x-for="w in homeWords()" :key="w"><option :value="w" :selected="w === homeWord()" x-text="w"></option></template></select></div>
+          <i aria-hidden="true">.</i>
+          <div class="wk-field"><label for="welcome-reach-base" class="wk-p-base">Domain</label>
+            <select id="welcome-reach-base" class="wk-in" data-testid="welcome-reach-base" :disabled="homeMine()" @focus="homeFocus = 'base'" @blur="homeFocus = ''" @change="chooseEnding(homeEnding($event.target.value))">
+              <template x-for="b in homeBases()" :key="b"><option :value="b" :selected="b === homeBase()" x-text="b"></option></template></select></div></div>
+      </div></template>
+      <template x-if="homeKind === 'own'"><div data-testid="welcome-home-own">
+        <div class="wk-field"><label for="welcome-own-machine" class="wk-p-machine">Computer name</label>
+          <input id="welcome-own-machine" class="wk-in" data-testid="welcome-own-machine" x-model="reachMachine" @input="reachMachineTyped = true; checkReachMachine()" @change="keepBegun()" @focus="homeFocus = 'machine'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="wk-field"><label for="welcome-own-name" class="wk-p-name">Account name</label>
+          <input id="welcome-own-name" class="wk-in" data-testid="welcome-own-name" x-model="reachName" @input="reachNameTyped = true" @focus="homeFocus = 'name'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="wk-under">
+          <div class="wk-field"><label for="welcome-own-word" class="wk-p-word">Subdomain</label>
+            <input id="welcome-own-word" class="wk-in" data-testid="welcome-own-word" x-model="homeOwnWord" @focus="homeFocus = 'word'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+          <i aria-hidden="true">.</i>
+          <div class="wk-field"><label for="welcome-own-domain" class="wk-p-base">Your domain</label>
+            <input id="welcome-own-domain" class="wk-in" data-testid="welcome-own-domain" x-model="homeOwn" placeholder="example.com" @focus="homeFocus = 'base'" @blur="homeFocus = ''" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"></div></div>
+</div></template>
+      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
+      <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div>
+      <p class="wk-later" x-show="homeKind === 'own'">Custom domains can also be set up at any time later.<button type="button" @click="homeBack()">Go back</button></p>
+    </div></template>
+
+    <template x-if="homeScreen() === 'dns'"><div data-testid="welcome-home-dns" x-init="homeCheckAgain()">
+      <h1>Your <em>domain</em></h1><p class="wk-lede" x-text="'DNS records for ' + homeOwnRoot()"></p>
+      <div class="wk-address"><small>Your dashboard’s address</small>
+        <b>{{ bits('homeHalves()') }}</b>
+        <p role="status" :class="homeUnasked ? 'bad' : homeRecords && homeRecords.state === 'found' ? 'ok' : homeRecords && homeRecords.state === 'owned_elsewhere' ? 'bad' : ''" x-text="homeRecordsSay()" data-testid="welcome-records-say"></p></div>
+      <button type="button" class="secondary wk-again" data-testid="welcome-records-again" x-show="homeRecordsStopped()" @click="homeCheckAgain()">Check again</button>
+      <div class="wk-rec" x-show="homeRecords"><dl><dt>Type</dt><dd>NS</dd><dt>Name</dt><dd><span x-text="homeRecordName()" data-testid="welcome-record-name"></span><small x-text="homeOwnDomain()" data-testid="welcome-record-full"></small></dd></dl>
+        <template x-for="(r, i) in (homeRecords ? homeRecords.records : [])" :key="r.value"><div><span x-text="'Value ' + (i + 1)"></span><b data-testid="welcome-record-value"><template x-for="(part, i) in r.value.split(/(?=\.ns\d)/)" :key="i"><span class="wk-whole"><span x-text="part"></span><wbr></span></template></b><button type="button" class="secondary" @click="homeCopy(r.value)" x-text="homeCopied === r.value ? 'Copied' : 'Copy'"></button></div></template></div>
+      <p class="reach-error" x-show="reachError" x-text="reachError"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
+      <div class="wk-go"><button type="button" data-testid="welcome-records-continue" :disabled="reachBusy || !homeRecords || homeRecords.state !== 'found'" @click="submitReach()" x-text="reachSubmitText()"></button></div>
+      <p class="wk-later">Custom domains can also be set up at any time later.<button type="button" data-testid="welcome-records-back" @click="homeBack()">Go back</button></p>
+    </div></template>
+
+    <template x-if="homeScreen() === 'premium'"><div data-testid="welcome-home-premium-page"><h1>Premium</h1><p class="wk-lede">$1.99 a year</p>
+      <ul class="wk-points"><li>{{ ico('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.500 2.600 3.800 5.600 3.800 9s-1.300 6.400-3.800 9c-2.500-2.600-3.800-5.600-3.800-9S9.500 5.600 12 3z"/>') }}<div><b>A short address</b><span x-text="(reachNameWanted() || 'name') + '.uni.lat'"></span></div></li>
+        <li>{{ ico('<path d="M7 20V5M3.500 8.500L7 5l3.500 3.500M17 4v15M13.500 15.500L17 19l3.500-3.500"/>') }}<div><b>1 TB of priority traffic</b></div></li></ul>
+      <div class="wk-go"><button type="button" data-testid="welcome-premium-choose" @click="homePanel = 'later'">Choose Premium</button><button type="button" class="wk-quiet" data-testid="welcome-premium-free" @click="homeFree()">Stay with Free</button></div></div></template>
+    <template x-if="homeScreen() === 'later'"><div data-testid="welcome-home-later"><h1>Premium</h1><p class="wk-lede">Thank you for trying it out. Payment processing will be added shortly.</p>
+      <div class="wk-go"><button type="button" @click="homeFree()">Stay with Free</button></div></div></template>
+
+    <template x-if="homeScreen() === 'vpn'"><div><h1>Tailscale / <em>Private VPN</em></h1>
+      <div class="wk-field"><label for="welcome-reach-origin">This dashboard’s address</label>
+        <input id="welcome-reach-origin" class="wk-in" data-testid="welcome-reach-origin" x-model="reachOrigin" placeholder="https://this-machine.tailNNNN.ts.net:8080" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
+      <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy || !reachCanSubmit()" @click="submitReach()" x-text="reachSubmitText()"></button></div></div></template>
+
+    <template x-if="homeScreen() === 'local'"><div><h1>Your address is <em>ready</em></h1>{{ address("[[{ id: 'machine', text: location.host }]]") }}
+      <p class="reach-error" x-show="reachError" x-text="reachError" data-testid="welcome-reach-error"></p><button type="button" class="secondary wk-again" x-show="reachError && errDo === 'reload'" x-cloak data-testid="welcome-reach-reload" @click="location.reload()">Reload</button>{{ fault('reachError') }}
+      <div class="wk-go"><button type="button" data-testid="welcome-reach-submit" :disabled="reachBusy" @click="submitReach()" x-text="reachBusy ? 'Opening…' : 'Open it'"></button></div></div></template>
+  </div>
+</template>
+
+<!-- The address on its way, then there. The browser goes there only on the tap. -->
+<template x-if="{{ on }} && walkScreen() === 'coming'">
+  <div class="wk" data-testid="welcome-reach-chosen">
+    <h1 x-show="handoffReady()">Your address is <em>ready</em></h1><h1 x-show="!handoffReady()">Connecting to<br><em>your dashboard</em></h1>
+    {{ address('walkAddress()') }}
+    <ul class="wk-run" x-show="reachPhases().length" data-testid="welcome-reach-phases"><template x-for="row in reachPhases()" :key="row.id">
+      <li :class="row.state" :data-phase="row.id"><i><span x-show="row.state === 'done'">{{ ok }}</span></i><span><span x-text="row.label"></span><small x-show="row.detail" x-text="row.detail"></small></span></li></template></ul>
+    <p class="wk-note" x-show="!handoffReady() && !reachCanGoOnHere() && !reachErrorLine()" data-testid="welcome-reach-how-long">About a minute</p>
+    <p class="wk-note" x-show="!reachPhases().length && reachStateLine()" x-text="reachStateLine()" data-testid="welcome-reach-state"></p>
+    <div class="wk-told" x-show="reachCanGoOnHere()" data-testid="welcome-reach-go-on"><b>Taking longer than usual</b>
+      <p>Your address appears on the front page when it’s ready</p>
+      <button type="button" data-testid="welcome-reach-go-on-here" @click="stayOnThisAddress(); walkTop()">Continue</button></div>
+    <p class="reach-error" x-show="reachErrorLine()" x-text="reachErrorLine()" data-testid="welcome-reach-state-error"></p>
+    <button type="button" class="secondary" x-show="reachPollingStopped && !reachLive()" data-testid="welcome-reach-check" @click="checkReachAgain()">Check again</button>
+    <p class="reach-error" x-show="handoffError" x-text="handoffError" data-testid="welcome-handoff-error"></p>{{ again('handoffError', 'goToFinal()') }}{{ fault('handoffError') }}
+    <div class="wk-go" x-show="handoffReady()"><button type="button" data-testid="welcome-handoff-go" :disabled="handoffBusy" @click="goToFinal()" x-text="handoffBusy ? 'Opening…' : 'Open it'"></button></div>
+  </div>
+</template>
+
+<template x-if="{{ on }} && walkScreen() === 'ways'">
+  <div class="wk wk-back-in">{% include 'partials/welcome-ways.html' %}</div>
+</template>
+
+<template x-if="{{ on }} && walkScreen() === 'vault'">
+  <div class="wk" data-testid="welcome-step-vault">{{ told() }}
+    <h1>Your vault</h1>
+    <p class="wk-lede">The Autonomy Vault encrypts all your secrets at rest, cryptographically protected by your password, passkey, and recovery code.</p>
+    <p class="wk-p">There are two tiers of secrets in Autonomy:</p>
+    <ul class="wk-points">
+      <li>{{ ico('<path d="M2 12s3.600-7 10-7 10 7 10 7-3.600 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>') }}<div><b>Audited Secrets</b><span>Stored encrypted at rest, and unlocked by your login. Agents can request access to audited secrets without prior approval, and Autonomy tracks and records all requests.</span></div></li>
+      <li>{{ ico('<rect x="4.500" y="10.500" width="15" height="10" rx="2"/><path d="M8 10.500V7.500a4 4 0 0 1 8 0v3"/>') }}<div><b>Secured Secrets</b><span>Your approval, along with your password or passkey, is cryptographically required in order to decrypt each individual secret, even after you have logged in.</span></div></li></ul>
+    <p class="wk-p" x-show="((reachStatus || reach || {}).mode) === 'autonomy'">Your Autonomy Vault also protects your machine identity, which secures the remote connection to your Dashboard.</p>
+    <p class="wk-p" x-show="vaultOnTailnet()" data-testid="welcome-vault-tailnet">When accessing your Dashboard over the Tailscale network, consider using State Encryption to ensure an attacker cannot gain access to your network and impersonate your Dashboard, even if they steal your device.</p>
+    <div class="wk-go"><button type="button" data-testid="welcome-vault-continue" @click="vaultAsks() ? (walkVault = true) : vaultContinue(); walkTop()">Continue</button></div></div>
+</template>
+
+<template x-if="{{ on }} && walkScreen() === 'lock'">
+  <div class="wk" data-testid="welcome-step-lock"><h1 class="wk-long">Allow remote connections to your Dashboard while the vault is still locked?</h1>
+    <div class="wk-cards wk-plain">
+      <button type="button" data-testid="welcome-vault-allowed" @click="vaultChoice = 'allowed'; saveVault(); walkTop()"><span>After a Dashboard restart, remote connections are permitted to login and unlock the vault.</span></button>
+      <button type="button" data-testid="welcome-vault-local" @click="vaultChoice = 'local_only'; saveVault(); walkTop()"><span>Require authentication on your local machine before allowing any remote connections while the vault is cold.</span><span class="wk-small">Note: You will require local access to your dashboard if the dashboard restarts in order to reestablish remote connectivity!</span></button></div>
+    <p class="wk-p">Requiring local authentication after a restart prevents an attacker, even if they stole your device, from impersonating your dashboard. An attacker who can impersonate your Dashboard may be able to trick you into logging into the attacker machine and unlocking your vault.</p></div>
+</template>
+
+<!-- ── 2 · the organization ── -->
+<template x-if="{{ on }} && walkScreen() === 'org'">
+  <div class="wk" data-testid="welcome-step-org">{{ told() }}
+    <h1>Create or join<br><em>your first organization</em></h1>
+    <p class="wk-lede" x-show="invited" data-testid="welcome-invite-org" x-text="inviteName ? ('You’re invited to ' + inviteName + '.') : 'You’re invited to an organization.'"></p>
+    <p class="reach-error" x-show="inviteBroken" data-testid="welcome-invite-broken">Invitation link incomplete
+Ask for the whole link</p>
+    <p class="reach-error" x-show="vaultNote" x-text="vaultNote"></p><p class="reach-error" x-show="waitError" x-text="waitError" data-testid="welcome-wait-error"></p><button type="button" class="secondary wk-again" x-show="waitError" x-cloak @click="location.reload()">Reload</button>
+    <div class="wk-cards">
+      <button type="button" x-show="invited" data-testid="welcome-join-invited" @click="joinOrg()"><b>Accept the invitation</b></button>
+      <button type="button" data-testid="welcome-create" :disabled="!!waiting" @click="createOrg()"><b x-text="waiting === 'create' ? 'Opening…' : 'Create an organization'"></b></button>
+      <button type="button" x-show="!invited" data-testid="welcome-join" @click="joinOrg()"><b>I have an invitation</b></button>
+      <button type="button" data-testid="welcome-just-me" @click="justMe(); walkTop()"><b>Just me for now</b></button></div></div>
+</template>
+
+<!-- ── 3 · Auto ── -->
+<template x-if="{{ on }} && walkScreen() === 'agents'">
+  <div class="wk" data-testid="welcome-agents" x-init="assistantOpen || goToWorkspace()">
+    <template x-if="!signin"><div>
+      <h1>Log in and connect<br><em>your agents</em></h1>
+      <div class="wk-cards">
+        <template x-for="h in ['claude', 'codex', 'grok']" :key="h"><button type="button" :data-testid="'welcome-assistant-' + h" :disabled="assistantBusy || startBusy" @click="walkAgent(h)"><b x-text="assistantLabel(h)"></b><em x-text="assistantBusy && assistantPick === h ? 'Opening…' : walkFound(h) ? 'Found on this computer' : ''"></em></button></template>
+        <button type="button" data-testid="welcome-assistant-gemini" @click="walkLater = 'gemini'"><b>Gemini</b><em x-show="walkLater === 'gemini'">Will be added shortly</em></button>
+        <button type="button" data-testid="welcome-assistant-key" @click="walkLater = 'key'"><b>Use an API key or a local model</b><em x-show="walkLater === 'key'">Not available yet</em></button></div>
+      <p class="wk-safe">{{ ico('<rect x="4.500" y="10.500" width="15" height="10" rx="2"/><path d="M8 10.500V7.500a4 4 0 0 1 8 0v3"/>') }}<span>Your credentials never leave your own machine and are stored encrypted in the vault.</span></p>
+    </div></template>
+    <template x-if="signin"><div data-testid="welcome-signin" :data-state="signin.state">
+      <h1 x-show="signin.state !== 'expired' && signin.state !== 'failed'">Sign in to<br><em x-text="assistantLabel(signin.harness)"></em></h1>
+      <h1 x-show="signin.state === 'expired'">That sign-in expired</h1><h1 x-show="signin.state === 'failed'" x-text="signin.reason ? 'Not ready yet' : assistantLabel(signin.harness) + ' didn’t finish signing in'"></h1>
+      <p class="wk-wait" x-show="signin.state === 'preparing'" data-testid="welcome-signin-preparing">Your computer is still preparing the assistant.</p>
+      <p class="wk-wait" x-show="['starting', 'waiting', 'connected'].indexOf(signin.state) >= 0">Connecting…</p>
+      <template x-if="signin.state === 'link'"><div>
+        <div class="wk-code" x-show="signin.code"><small>Enter this code</small><code x-text="signin.code" data-testid="welcome-signin-code"></code><button type="button" class="secondary" @click="copySigninCode()">Copy</button></div>
+        <a class="wk-open" :href="signin.link" target="_blank" rel="noopener" data-testid="welcome-signin-open" x-text="'Sign in to ' + assistantLabel(signin.harness)"></a>
+        <div class="wk-field" x-show="signin.needs_paste"><label for="welcome-signin-paste">Paste the code</label><input id="welcome-signin-paste" class="wk-in" data-testid="welcome-signin-paste" x-model="signinPaste" autocomplete="off" spellcheck="false" @keydown.enter="pasteSignin()" aria-describedby="welcome-signin-where"><p id="welcome-signin-where" class="wk-note" data-testid="welcome-signin-where">Claude shows the code after you sign in.</p></div>
+        <p class="wk-wait" x-show="!signin.needs_paste">Waiting for you to finish in your browser</p></div></template>
+      <p class="reach-error" x-show="signin.state === 'failed' && signin.reason" x-text="signin.reason" data-testid="welcome-signin-reason"></p>
+      <div class="wk-go"><button type="button" x-show="signin.state === 'link' && signin.needs_paste" data-testid="welcome-signin-connect" :disabled="assistantBusy || !signinPaste.trim()" @click="pasteSignin()">Connect</button>
+        <button type="button" x-show="signin.state === 'expired' || signin.state === 'failed'" data-testid="welcome-signin-again" @click="signinStartOver()">Try again</button>
+        <button type="button" class="wk-quiet" x-show="signin.state !== 'connected'" data-testid="welcome-signin-other" @click="cancelSignin()">Choose a different one</button></div>
+    </div></template>
+    <p class="reach-error" x-show="assistantError || startError" x-text="assistantError || startError" data-testid="welcome-assistant-error"></p>{{ again('assistantError || startError', 'goToWorkspace()') }}{{ fault('assistantError || startError') }}
+    <div class="wk-go" x-show="!signin"><button type="button" class="wk-quiet" data-testid="welcome-step6-skip" @click="goOnWithoutSession()">Go to your dashboard without a session</button></div>
+  </div>
+</template>
+
+<template x-if="{{ on }} && walkScreen() === 'look'">
+  <div class="wk" data-testid="welcome-look" x-data="{ there: false }" x-init="walkLoadLook().then(() => { walkLook = walkLook && walkLook.voice ? walkLook : null; walkLooks(); there = true; })"><h1>Customize your <em>Auto</em></h1>
+    <template x-if="there"><div><div class="wk-me" x-html="walkDrawing(walkLooks().figure)"></div>
+      <div class="wk-looks" role="radiogroup" aria-label="Look"><template x-for="f in walkFigures()" :key="f.id"><button type="button" role="radio" :aria-checked="String(walkLooks().figure === f.id)" :data-testid="'welcome-look-' + f.id" @click="walkChooseLook(f.id)"><span x-html="walkDrawing(f.id)"></span><b x-text="f.name"></b></button></template></div></div></template>
+    <div class="wk-go"><button type="button" data-testid="welcome-look-continue" @click="walkKeepLook()">Continue</button></div></div>
+</template>
+

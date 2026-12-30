@@ -61,7 +61,10 @@ def _did(x: dict, did: list[dict], op: dict) -> str:
 
 
 def _mark(f: Fact) -> str:
-    return hashlib.sha256(f"{f.id}|{f.at}".encode()).hexdigest()[:8]
+    """A card is finished once for each answer: a later report moves the time it
+    carries, so that time is no part of its mark."""
+    at = "" if f.id.endswith("|done") else f.at
+    return hashlib.sha256(f"{f.id}|{at}".encode()).hexdigest()[:8]
 
 
 def facts(cards: list[tuple[str, dict]], ops: dict[str, dict], written: list[tuple[str, dict]], back: dict[str, str], but: str) -> Iterator[Fact]:

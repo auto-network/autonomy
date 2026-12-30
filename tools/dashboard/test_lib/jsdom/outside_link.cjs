@@ -73,4 +73,4 @@ for (const navigator of [{ userAgent: UA("18_6") }, { standalone: false, userAge
   assert.equal(other.top.location.href, HERE);
   assert.equal(other.win.open(SIGN_IN), "tab");
 }
-console.log("ok");
+console.log("PASS");

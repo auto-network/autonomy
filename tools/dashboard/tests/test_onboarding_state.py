@@ -274,7 +274,7 @@ def test_a_joined_computer_waits_for_its_other_one_however_the_page_is_opened(
     assert server._welcome_gate_open() is True
     page = test_client.get("/pages/welcome").text                         # the address typed anew
     assert "data-fleet-sync='true'" in page
-    assert "Leave your other computer on until everything is here." in page
+    assert "Leave your other computer on until your notes and sessions are here too." in page
     assert 'href="/summary"' in page and "Go to your dashboard" in page
     assert "finished_at" not in store
     phase["now"] = "complete"

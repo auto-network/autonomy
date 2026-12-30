@@ -220,10 +220,9 @@
     return (await offer(opts)) === 'chosen';
   }
 
-  // An organization's own key stays on the computer it was created on, and only
-  // it can register the organization. From there the registration reaches the
-  // person's other computers by itself. Unreadable: the offer goes on, and a
-  // failure shows as one.
+  // An organization's own key is registered only on a computer that already
+  // holds it; it is sealed to the owner's personal root and goes to no other
+  // member. Unreadable: the offer goes on, and a failure shows as one.
   async function createdElsewhere(org) {
     try {
       var response = await deps.fetch('/api/network/org-key?org=' + encodeURIComponent(org),
@@ -285,8 +284,8 @@
         var closed = failed && state.failures.some(function (f) { return f.reason === 'no-new-organizations'; });
         // A failure thrown while an organization registers names none.
         var own = failed && state.failures.some(function (f) { return (f.org || (opts.org || 'personal')) === 'personal'; });
-        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">Autonomy Network isn\u2019t taking new ' +
-          (own ? 'people yet' : 'organizations right now') + '.</h1>' : failed
+        var body = closed ? '<h1 class="ob-title" data-testid="registry-offer-closed">' +
+          (own ? 'Registration closed' : 'Autonomy Network isn\u2019t taking new organizations right now.') + '</h1>' : failed
           ? (state.failures.some(function (f) { return f.step === 'registration' || f.step === 'binding'; })
             ? '<h1 class="ob-title">Not registered yet</h1>' +
               '<p class="ob-lede">' + (state.failures.some(function (f) { return f.reached === true; })
@@ -311,7 +310,8 @@
         var secondary = failed ? 'Continue without it' : 'Go back';
         el.className = 'ob-theme';
         el.innerHTML =
-          '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span></div>' +
+          '<div class="ob-screen"><div class="ob-top"><span class="ob-imprint">' + MARK + ' Autonomy</span>' +
+          (opts.count ? '<span class="wk-count">' + esc(opts.count) + '</span>' : '') + '</div>' +
           '<div class="ob-body">' + body +
           '<div class="ob-actions">' + (closed ? '<button data-testid="registry-offer-decline" class="ob-btn">' + (own ? 'Go on without it' : 'Close') + '</button>' :
           '<button data-testid="registry-offer-register" class="ob-btn"' +

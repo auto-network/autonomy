@@ -42,10 +42,22 @@ The keys are in [the second drawer](/graph/NOTE2) now. Ask graph://NOTE2 or http
 |---|---|
 | Friday | Sam, see [the plan](https://library.example/plan) |
 
+| Door | Where it leads |
+|---|---|
+| Side | `https://library.example/a/very/long/address/with/no/place/to/break/anywhere/at/all` |
+
+| A | B | C | D |
+|---|---|---|---|
+| quite-a-long-unbroken-word-here | another-long-unbroken-word-here | a-third-long-unbroken-word-here | and-a-fourth-unbroken-word-here |
+
 ```
 desk 4
   after nine
 ```
+
+![The bench](graph://aaaaaaaa-001) ![The door](graph://aaaaaaaa-002)
+
+[The new shelf](/design/3c7e290b-509e-488c-b04f-ed16569efbdf)
 """
 PLAN = {"at length": ("Start with the kiln: it is the one thing that can hurt somebody, and new people forget it most often of all.",
                       "The doors come after that, since the desk can see them from outside. The note stays last, because it is about the evening as a whole, and somebody reads it before nine.", None),
@@ -102,6 +114,10 @@ def front_page():
     topic = {"id": "a", "label": "Desk", "title": "Desk", "now": "", "source": {"kind": "session", "ref": "s@a"}, "asks": [ask]}
     return {"version": "x", "generated_at": at, "selected": {"org": "o", "topic": "a"},
             "orgs": [{"id": "o", "name": "Library", "updated_at": at, "messages": [], "topics": [topic]}]}
+
+
+async def picture(request):
+    return Response('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="600"><rect width="300" height="600" fill="#357"/></svg>', media_type="image/svg+xml")
 
 
 async def page(request):
@@ -217,7 +233,7 @@ async def events(_request):
 
 
 app = Starlette(routes=[
-    Route("/", page), Route("/summary", page), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
+    Route("/", page), Route("/summary", page), Route("/api/attachment/{id}", picture), Route("/document.js", script), Route("/control", control), Route("/api/events", events),
     Route("/api/summary/document/{note}", read), Route("/api/summary/document/{note}/say", say, methods=["POST"]),
     Route("/api/summary/document/speech", speech, methods=["POST"]),
     Route("/api/summary/document/{note}/attend", attend, methods=["POST"]),

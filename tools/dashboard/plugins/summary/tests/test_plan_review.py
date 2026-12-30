@@ -97,22 +97,20 @@ def test_a_container_that_takes_too_long_is_removed():
 
 @pytest.mark.parametrize("kw", [{"has": ()}, {"late": True}, {"out": "[]"}, {"reply": {"is_error": True, "result": f"Not logged in {TOKEN}"}}, {"stdout": "Segfault"},
                                 {"stdout": "[]"}, {"raises": subprocess.TimeoutExpired("claude", 25)}])
-def test_when_the_plan_cannot_openrouter_does_and_no_secret_is_said(kw, caplog):
+def test_when_the_plan_cannot_it_says_so_and_no_secret(kw, caplog):
     with pytest.raises(plan_review.PlanUnavailable) as e:
         renderer(**kw).render(REQ)
     assert TOKEN not in str(e.value)
-    assert plan_review.PlanFirst(renderer(**kw), openrouter()).render(REQ).provider == "openrouter"
     assert TOKEN not in caplog.text
-    with pytest.raises(plan_review.PlanUnavailable):
-        plan_review.PlanFirst(renderer(**kw), None).render(REQ)
 
 
-def test_a_question_still_shows_when_both_fail():
-    e = Env(review=plan_review.PlanFirst(renderer(has=()), openrouter(fail=True)))
+def test_a_question_still_shows_when_the_plan_fails():
+    e = Env(review=renderer(has=()))
     e.now = time.time()
     e.submit(GOOD)
     e.svc.tick("autonomy")
-    assert e.store.get("autonomy", "s1@tag:q1")["state"] == "shown"
+    row = e.store.get("autonomy", "s1@tag:q1")
+    assert row["state"] == "shown" and row["review"]["by"] == "fixed checks"
 
 
 def test_side_by_side_openrouter_decides_and_does_not_wait():
@@ -153,7 +151,7 @@ def test_a_comparison_is_on_activity_and_does_not_use_up_the_days_reviews(tmp_pa
     assert runs["ok"]["calls"][0]["paid_by"] == "plan" and activity.reviews_today("") == 0
 
 
-@pytest.mark.parametrize("on,kind", [(None, "openrouter"), ("openrouter", "openrouter"), ("compare", "SideBySide"), ("plan", "PlanFirst")])
+@pytest.mark.parametrize("on,kind", [(None, "openrouter"), ("openrouter", "openrouter"), ("compare", "SideBySide"), ("plan", "PlanRenderer")])
 def test_the_setting_chooses(monkeypatch, on, kind):
     cfg = {"delta_model": "m", "delta_endpoint": "e", "review_on": on}
     monkeypatch.setattr(runtime, "MOCK", False)
@@ -176,7 +174,18 @@ def test_the_account_is_the_dashboards_own_choice(monkeypatch):
         plan_review.sign_in()
 
 
-@pytest.mark.parametrize("on", ["openrouter", "compare", "plan"])
+def test_the_plan_reads_for_an_organization_with_a_key_and_never_uses_it(monkeypatch):
+    from tools.dashboard.plugins.summary import librarian
+    cfg = {"delta_model": "m", "delta_endpoint": "https://openrouter.ai/api/v1", "review_on": "plan", "credential": "alpha:openrouter.api-key"}
+    monkeypatch.setattr(runtime, "MOCK", False)
+    monkeypatch.setattr(librarian, "service", lambda: SimpleNamespace(store=SimpleNamespace(config=lambda strict=False: cfg)))
+    monkeypatch.setattr("agents.session_launcher._resolve_credential", {"alpha:openrouter.api-key": "sk-alpha"}.get)
+    got = runtime.reviewer("alpha")
+    assert type(got) is plan_review.PlanRenderer and "sk-alpha" not in repr(vars(got))
+    assert runtime.reviewer("beta") is None
+
+
+@pytest.mark.parametrize("on", ["openrouter", "compare"])
 def test_each_organization_pays_with_its_own_key_or_nothing_is_sent(monkeypatch, on):
     from tools.dashboard.plugins.summary import librarian
     vault = {"alpha:openrouter.api-key": "sk-alpha", "openrouter.api-key": "sk-own"}
@@ -188,11 +197,11 @@ def test_each_organization_pays_with_its_own_key_or_nothing_is_sent(monkeypatch,
 
     def key(org):
         r = runtime.reviewer(org)
-        return getattr(r, {"openrouter": "", "compare": "decides", "plan": "fallback"}[on], r)._api_key()
+        return getattr(r, {"openrouter": "", "compare": "decides"}[on], r)._api_key()
     assert (key("alpha"), key("personal")) == ("sk-alpha", "sk-own")
     asked.clear()
     assert runtime.reviewer("beta") is None and asked == ["beta:openrouter.api-key"]
-    with monkeypatch.context() as m:                            # a locked vault that raises: like no key, also for the plan
+    with monkeypatch.context() as m:                            # a locked vault that raises: like no key
         m.setattr(librarian, "_credential_fn", lambda name: lambda: 1 / 0)
         assert runtime.reviewer("alpha") is None
     cfg.update(credential="", delta_endpoint="http://localhost:8080/v1")        # one on this machine takes no key

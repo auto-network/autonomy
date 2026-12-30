@@ -42,7 +42,7 @@ test('a card that has left the page still goes to its organization; what nobody 
 });
 
 test('an organization that can\'t be read keeps what was last known, and says so; the others go on', () => {
-  const g = make(), now = 'This organization can\'t be read right now.'; g.take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk(card('s@b:1'))])));
+  const g = make(), now = 'Couldn’t load this organization.'; g.take(state(org('acorn', [desk(card('s@a:1'))]), org('birch', [desk(card('s@b:1'))])));
   for (let i = 0; i < 2; i++) { const s = g.take(state(line('acorn', 'unreadable', now), org('birch', [desk()])));
     assert.deepEqual([s.orgs[0].trouble, s.orgs[0].line, s.orgs[0].topics[0].asks.length], ['unreadable', now, 1]); assert.equal(s.orgs[1].line, undefined); assert.ok(s.orgs[0].topics.some(t => t.id === s.selected.topic)); }
   const back = g.take(state(org('acorn', [desk()]), org('birch', [desk()]))); assert.deepEqual([back.orgs[0].trouble, back.orgs[0].line, back.orgs[0].topics[0].asks.length], [undefined, undefined, 0]);

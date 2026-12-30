@@ -24,7 +24,7 @@ require('./closed_world.cjs').play('edit', async w => {
     // the session has begun meanwhile; the page doesn't know yet
     await answers('own'); await full(); w.change = s => s.orgs[0].topics[0].asks.some(a => a.answer) ? (s.orgs[0].topics[0].asks.forEach(a => { if (a.answer) a.answer.work = {state: 'working', title: 'Doing it', steps: []}; }), s) : s;
     await t.js(`(e=>{e.textContent='And tell the volunteers.';e.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.foot .tx'))`); await t.js(`document.querySelector('.foot .send').click()`); await t.wait(900);
-    out['it has begun: the first answer stays, and they are told what became of it'] = await stands() === 'Only on Saturdays.' && /is already working on your answer\. This went to it as a message\./.test(await said()) && names(w.stored) === 'answer k:1';
+    out['it has begun: the first answer stays, and they are told what became of it'] = await stands() === 'Only on Saturdays.' && /is already working on your answer\. Sent as a message\./.test(await said()) && names(w.stored) === 'answer k:1';
 
     // without a connection, closed, opened again
     await answers('own'); await full(); w.mode = 'away'; await t.js(`(e=>{e.textContent='Never on Sundays.';e.dispatchEvent(new Event('input',{bubbles:true}))})(document.querySelector('.foot .tx'))`); await t.js(`document.querySelector('.foot .send').click()`); await t.wait(500); await open(5 * MIN); w.mode = 'well'; await t.wait(1800);

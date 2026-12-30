@@ -138,7 +138,7 @@ def test_after_an_update_the_page_never_runs_with_scripts_from_before():
     from tools.dashboard.plugins.summary.entrypoints.api import summary_page
     text = TestClient(Starlette(routes=[Route("/summary", summary_page)])).get("/summary?frame=1", headers={"Sec-Fetch-Dest": "iframe"}).text
     scripts = re.findall(r'<script src="([^"]+)"', text)
-    assert len(scripts) == 12 and all(s.endswith(f".js?v={server._page_version()}") for s in scripts), scripts
+    assert len(scripts) == 13 and all(s.endswith(f".js?v={server._page_version()}") for s in scripts), scripts
     # The first is the dashboard's own, not the plugin's: its versioned address may be kept, since the version moves with the file.
     shared, *scripts = scripts
     assert shared.startswith("/static/js/lib/outside-link.js?")

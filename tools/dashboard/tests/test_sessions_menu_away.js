@@ -107,6 +107,6 @@ describe('the + menu while the dashboard is away', () => {
     const html = fs.readFileSync(SESSIONS_HTML, 'utf8');
     const at = html.indexOf('data-testid="host-terminal-option"');
     assert.match(html.slice(at - 400, at), /x-show="projectsState === 'ready' \|\| projectsState === 'failed'"/);
-    assert.match(html, /Autonomy is away for a moment\./);
+    assert.match(html, /Connection lost\. Reconnecting/);
   });
 });

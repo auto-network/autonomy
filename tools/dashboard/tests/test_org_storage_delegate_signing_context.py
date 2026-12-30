@@ -1,6 +1,7 @@
-"""The settings signer is resolved once per delegate lifetime, not per
-write (auto-qrmlg.6 S3; S2 as merged opened and hydrated the ledger store
-on every organization write, ~8 ms on SJC-2, 2026-09-29)."""
+"""The settings signer is resolved once per delegate, not per write
+(auto-qrmlg.6 S3; S2 as merged opened and hydrated the ledger store on every
+organization write, ~8 ms on SJC-2, 2026-09-29). Each use reads the public
+index alone, to see whether the delegate was replaced."""
 
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ def resolver(monkeypatch):
 
     def read_set_key(set_id, key_, org=None):
         assert set_id == NETWORK_STORAGE_DELEGATE_SET_ID and key_ == GENESIS
-        return {"payload": {"expires_at": calls["expires_at"]}}
+        return {"payload": {"expires_at": calls["expires_at"], "public_key": key.public_hex}}
 
     monkeypatch.setattr(osd, "signing_key", signing_key)
     monkeypatch.setattr(osd, "_resolve_signer_persona", resolve)

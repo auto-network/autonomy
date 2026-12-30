@@ -420,7 +420,7 @@
       waits = box.back(u.key, u.words, u.to, u.files.length ? u.files : undefined);
       if (waits) say('Those words were for ' + (u.to && u.to.label || 'another session') + '. They come back when this box is free.');
       else if (box.key !== u.key && !c && !box.value.trim() && box.place && u.place) box.place(u.place);
-      else if (box.key !== u.key) say('Your words are back where you wrote them.');
+      else if (box.key !== u.key) say('Draft restored.');
     }
     size(box);
   }

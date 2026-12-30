@@ -109,6 +109,18 @@ def test_that_it_needs_them_again_and_that_it_is_finished(w):
     assert w.look() == [f"{Q1} it is finished"] and w.look(30) == []
 
 
+def test_a_finished_card_is_told_once_however_often_it_is_reported_on(w, monkeypatch):
+    w.answer()
+    w.look()
+    w.svc.progress(A, KEY, done=True)
+    assert w.look() == [f"{Q1} it is finished"]
+    for _ in range(3):                      # a later report moves its time, and the dashboard starts anew
+        w.now += 60
+        w.svc.progress(A, KEY, done=True, headline="The desk has the new block now.", detail="x" * 130, result="Overdue tools block")
+        monkeypatch.setattr(runtime, "_TELLER", None)
+        assert w.look(30) == []
+
+
 def test_a_question_good_for_now_that_needs_them_again(w):
     good.put(w.svc, A, KEY, True, n=w.num())
     w.look()

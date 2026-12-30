@@ -66,6 +66,7 @@
       refusedSignin: null, // { state, text, label, href } (refused_signin.told)
       _signinAsked: '', _signinTries: 0, _signinRestarting: false,   // askSignin
       sentAgain: '',       // the refused line whose message went out once more
+      speaker: '',        // who answers here, where that has a name of its own: 'Auto'
       missingKeys: null,  // the keys it runs without: { text, add, again } (missing_keys.told)
       missingSaid: '', missingBusy: false,
       errorAgain: false,  // …and can be started again with what was chosen for it
@@ -1484,6 +1485,7 @@
             .then(function(data) {
               if (!data) return;
               if (data.org && !store.org) store.org = data.org;
+              self0.speaker = data.auto ? 'Auto' : '';
               if (data.resumable !== undefined) store.resumable = !!data.resumable;
               self0._resumeMeta = {
                 resumable: !!data.resumable,

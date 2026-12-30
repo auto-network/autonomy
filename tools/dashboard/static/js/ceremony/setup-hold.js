@@ -38,9 +38,9 @@ const HOLD_RE = /^[A-Za-z0-9_-]{43}$/;
 /** Nothing is guessed against 256 random bits; the count is the format's least. */
 const HOLD_ITERATIONS = 10000;
 
-export const NOT_KEPT = 'This browser can’t keep anything for this page, as in a private window. Open Autonomy in an ordinary window and go on there.';
-export const NOT_SAVED = 'That didn’t work. Nothing was changed; try again.';
-export const HOLD_ELSEWHERE = 'The set-up was begun in another browser, or at another address in this one. Go on there.';
+export const NOT_KEPT = 'Private window\nOpen Autonomy in a regular window';
+export const NOT_SAVED = 'Couldn’t save';
+export const HOLD_ELSEWHERE = 'Set-up open in another browser\nContinue there';
 
 const storage = (name) => { try { return globalThis[name] || null; } catch (e) { return null; } };
 const drop = (name) => { try { storage(name).removeItem(HOLD_KEY); } catch (e) { /* nothing is kept there */ } };

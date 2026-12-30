@@ -40,7 +40,7 @@ it('Create an organization waits for its screen too', async () => {
 it('a script that never comes: the page says so, and the button is free again', async () => {
   page.scriptWait = 400;
   await page.secureAccount();
-  assert.match(page.waitError, /didn’t load completely\. Reload it and try again\./);
+  assert.match(page.waitError, /^Page didn’t load$/);
   assert.equal(page.waiting, '');
 });
 it('an opening that ends without its screen is tried once more, then said', async () => {
@@ -54,5 +54,12 @@ it('an opening that ends without its screen is tried once more, then said', asyn
   global.AutonomyOnboarding = { open: async () => { calls += 1; } };
   await page.secureAccount();
   assert.equal(calls, 2);
-  assert.match(page.waitError, /didn’t load completely\. Reload it and try again\./);
+  assert.match(page.waitError, /^Page didn’t load$/);
+});
+
+it('wherever the address page can say that it didn’t load, Reload stands beside it', () => {
+  const html = require('node:fs').readFileSync(path.join(__dirname, '..', 'templates', 'partials', 'welcome-walk.html'), 'utf8');
+  const says = html.split('x-text="reachError"').length - 1;
+  assert.equal(html.split('data-testid="welcome-reach-reload"').length - 1, says);
+  assert.ok(says > 0);
 });

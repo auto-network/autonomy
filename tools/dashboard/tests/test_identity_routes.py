@@ -1626,6 +1626,121 @@ def test_the_session_that_removes_its_own_passkey_ends_after_the_answer(signed_i
     assert signed_in.alive() == {"password", "unsaid"}
 
 
+def _change_of_password(signed_in, root, new=True):
+    """The body that gives the password another value, or takes away a second one."""
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
+
+    envelope = parse_armored_envelope(signed_in.routes._personal_member().payload["armored_private_key"])
+    factors = {f["factor_id"]: f for f in envelope["factors"]}
+    if new:
+        factors["password.one"] = _password_descriptor(root, "password.one", "another-password")
+        ops = [{"op": "change_password", "factor_id": "password.one", "factor": factors["password.one"]}]
+    else:
+        del factors["password.two"]
+        ops = [{"op": "remove_factor", "factor_id": "password.two"}]
+    generation = envelope["generation"]
+    return _policy_commit_body(root, generation, ops, _policy_armor(
+        root, generation + 1, list(factors.values()), [f for f in envelope["access"] if f in factors], envelope["policy"]))
+
+
+@pytest.fixture
+def browsers(signed_in):
+    """Every other way to be signed in, and the browser that makes the change."""
+    from tools.dashboard.dao import identity_sessions
+
+    mint = signed_in.routes.mint_session_token
+    for name, method in (("own", "password"), ("combined", "combined"), ("set up here", "bootstrap"),
+                         ("approved", "approval")):
+        signed_in.tokens[name] = mint(method)
+    signed_in.env.cookies.set(signed_in.routes.SESSION_COOKIE, signed_in.tokens["own"])
+    signed_in.sid = lambda name: signed_in.routes._verified_session_payload(signed_in.tokens[name])["sid"]
+    signed_in.reason = lambda name: identity_sessions.get_session(signed_in.sid(name), now=1)["end_reason"]
+    return signed_in
+
+
+STAY = {"own", "passkey", "unsaid", "approved"}
+
+
+def test_a_new_password_ends_the_other_sign_ins_of_a_password(browsers, root):
+    from tools.dashboard import session_handoff
+
+    link = session_handoff.mint("https://a.example", method="password", session_expires_at=2**40)
+    answer = browsers.env.post("/api/identity/factor-policy/commit", json=_change_of_password(browsers, root))
+    assert answer.status_code == 200, answer.text
+    assert (answer.json()["signed_out"], answer.json()["sessions_not_ended"]) == (False, 0)
+    assert answer.json()["old_password"] == {"ended": True, "other_computers": False}
+    assert browsers.alive() == STAY and browsers.reason("password") == "password_changed"
+    assert session_handoff.redeem(link["token"], "a.example") is None
+    # What the ended browser holds open closes; the others' goes on.
+    assert browsers.routes.session_ended(browsers.sid("password"))
+    assert not browsers.routes.session_ended(browsers.sid("own"))
+
+
+@pytest.mark.parametrize("others, said", [([], False), ([{"machine_pub": "a", "label": "Studio"}], True), (None, True)])
+def test_the_answer_says_whether_there_are_other_computers(browsers, root, monkeypatch, others, said):
+    from tools.dashboard import fleet_machines
+
+    def machines():
+        if others is None:
+            raise LookupError("can't be read")
+        return others
+    monkeypatch.setattr(fleet_machines, "other_machines", machines)
+    answer = browsers.env.post("/api/identity/factor-policy/commit", json=_change_of_password(browsers, root))
+    assert answer.json()["old_password"] == {"ended": True, "other_computers": said}
+
+
+def test_nobody_is_ended_by_a_later_look(browsers, root):
+    """A start, or an identity row that arrives, ends no sign-in of a password."""
+    browsers.env.post("/api/identity/factor-policy/commit", json=_change_of_password(browsers, root))
+    browsers.tokens["with the new one"] = browsers.routes.mint_session_token("password")
+    for _ in range(2):
+        browsers.routes.end_sessions_not_let_in()
+    assert browsers.alive() == STAY | {"with the new one"}
+
+
+def test_another_password_added_ends_nobody_and_removed_ends_them(browsers, root):
+    from tools.network.idkit.root_factor_policy import parse_armored_envelope
+
+    everybody = browsers.alive()
+    envelope = parse_armored_envelope(browsers.routes._personal_member().payload["armored_private_key"])
+    second = _password_descriptor(root, "password.two", "second-password")
+    armor = _policy_armor(root, envelope["generation"] + 1, [*envelope["factors"], second],
+                          [*envelope["access"], "password.two"], envelope["policy"])
+    added = browsers.env.post("/api/identity/factor-policy/commit", json=_policy_commit_body(
+        root, envelope["generation"], [{"op": "enroll_password", "factor": second, "access": True}], armor))
+    assert added.status_code == 200, added.text
+    assert browsers.alive() == everybody
+    gone = browsers.env.post("/api/identity/factor-policy/commit", json=_change_of_password(browsers, root, new=False))
+    assert gone.status_code == 200, gone.text
+    assert browsers.alive() == STAY
+
+
+def test_a_removed_passkey_ends_no_sign_in_of_a_password(browsers):
+    answer = browsers.env.post("/api/identity/factor-policy/commit", json=browsers.remove)
+    assert answer.status_code == 200 and "old_password" not in answer.json()
+    assert browsers.alive() == {"own", "password", "combined", "set up here", "unsaid", "approved"}
+
+
+def test_a_refused_change_of_password_ends_nobody(browsers, root):
+    everybody, body = browsers.alive(), _change_of_password(browsers, root)
+    body["root_signature"] = "0" * 128
+    assert browsers.env.post("/api/identity/factor-policy/commit", json=body).status_code == 403
+    assert browsers.alive() == everybody
+
+
+def test_sign_ins_that_cannot_be_ended_are_said_and_the_password_is_new(browsers, root, monkeypatch):
+    from tools.dashboard.dao import identity_sessions
+
+    def busy(*_a, **_k):
+        raise identity_sessions.SessionStoreError("busy")
+    monkeypatch.setattr(identity_sessions, "revoke_session", busy)
+    others = [sid for sid in identity_sessions.active_password_sessions(now=1) if sid != browsers.sid("own")]
+    assert {browsers.sid(name) for name in ("password", "combined", "set up here")} <= set(others)
+    answer = browsers.env.post("/api/identity/factor-policy/commit", json=_change_of_password(browsers, root))
+    assert answer.status_code == 200 and answer.json()["sessions_not_ended"] == len(others)
+    assert answer.json()["old_password"]["ended"] is False
+
+
 def test_say_only_ends_nothing(signed_in, monkeypatch):
     monkeypatch.setattr(signed_in.routes, "passkeys_let_in",
                         lambda: signed_in.routes.LetIn(frozenset(), frozenset()))

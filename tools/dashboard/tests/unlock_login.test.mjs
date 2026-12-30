@@ -70,6 +70,7 @@ const SERVER = { armor: null, state: null, credId: null, posts: [], getRequests:
 async function buildFixture() {
   SERVER.posts.length = 0;
   SERVER.vaultLocked = false;
+  SERVER.madeAt = null;
   SERVER.preparationFailure = null;
   SERVER.submissionFailure = null;
   SERVER.getRequests.length = 0;
@@ -199,8 +200,8 @@ async function router(url, opts) {
     return ok({
       personal_identity: { display_name: 'Jordan Sample' },
       rp_id: RP,
-      passkeys_for_host: 1,
-      passkeys: [{ credential_id: SERVER.credId, rp_id: RP, transports: ['internal'], label: 'This device' }],
+      passkeys_for_host: SERVER.madeAt ? 0 : 1,
+      passkeys: [{ credential_id: SERVER.credId, rp_id: SERVER.madeAt || RP, transports: ['internal'], label: 'This device' }],
     });
   }
   if (u.includes('/api/identity/personal')) return ok({ armored_private_key: SERVER.armor });
@@ -267,12 +268,13 @@ function browserCredential(sim) {
 }
 
 // ── the harness: run the REAL unlock.js against a jsdom window ─────────────
-async function bootUnlock(sourcePath, { search = '', traceRoot = false } = {}) {
+async function bootUnlock(sourcePath, { search = '', traceRoot = false, userAgent = '' } = {}) {
   const dom = new JSDOM(
     '<!doctype html><html><body><div class="unlock-shell"><div id="unlock-card" class="unlock-card"></div></div></body></html>',
     { url: 'https://localhost/unlock' + search, pretendToBeVisual: true },
   );
   const win = dom.window;
+  if (userAgent) Object.defineProperty(win.navigator, 'userAgent', { value: userAgent, configurable: true });
   const credentials = {
     async get({ publicKey }) {
       SERVER.getRequests.push({
@@ -723,6 +725,41 @@ test('a locked vault says so, offers only a sign-in that opens the keys, and Not
     card.querySelector('#unlock-not-now').click();
     assert.equal(nav.target, '/beads?id=7');
   } finally { dom.window.close(); }
+});
+
+test('a passkey made at another address is never offered: the password stands there', async () => {
+  for (const locked of [true, false]) {
+    await buildFixture();
+    await makePasskeyRootAuthorizing();
+    SERVER.vaultLocked = locked;
+    SERVER.madeAt = 'home.maya-chen.serve.example.net';
+    const { dom, win } = await bootUnlock(path.join(JS_DIR, 'unlock.js'));
+    try {
+      const card = win.document.querySelector('#unlock-card');
+      await until(() => card.querySelector('#unlock-primary'), 'unlock ready');
+      assert.equal(win.AutonomyUnlock._internals.state().mode, 'password');
+      assert.ok(card.querySelector('#unlock-password'), 'the field, at once');
+      assert.equal(card.querySelector('#unlock-primary').textContent, 'Unlock');
+      assert.equal(card.querySelector('#unlock-back-passkey'), null);
+    } finally { dom.window.close(); }
+  }
+});
+
+test('the passkey is called what this device calls it', async () => {
+  for (const [userAgent, word] of [
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/143.0', 'Windows Hello'], ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'Touch ID'],
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)', 'Face ID'], ['Mozilla/5.0 (X11; Linux x86_64)', 'your passkey']]) {
+    await buildFixture();
+    await makePasskeyRootAuthorizing();
+    const { dom, win } = await bootUnlock(path.join(JS_DIR, 'unlock.js'), { userAgent });
+    try {
+      const card = win.document.querySelector('#unlock-card');
+      await until(() => card.querySelector('#unlock-primary'), 'unlock ready');
+      assert.equal(card.querySelector('#unlock-primary').textContent, 'Unlock with ' + word);
+      assert.equal(card.querySelector('[data-testid="unlock-sub"]').textContent, 'Use ' + word + ' to open your dashboard.');
+      if (word !== 'Face ID') { card.querySelector('#unlock-trouble-toggle').click(); card.querySelector('#unlock-tech-toggle').click(); assert.doesNotMatch(card.textContent, /Face/); }
+    } finally { dom.window.close(); }
+  }
 });
 
 test('an unlock from the locked state tells the shell, so it never loops back', async () => {

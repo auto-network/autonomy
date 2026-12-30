@@ -7,11 +7,11 @@ require('./closed_world.cjs').play('better', async w => {
   const row = s => t.js(`(()=>{const f=document.querySelector(${Q(s)}),r=x=>f.querySelector(x).getBoundingClientRect(),n=r('.never_'),b=r('.better_'),o=[...f.querySelectorAll('.opt')].map(x=>x.getBoundingClientRect()),l=Math.min(...o.map(x=>x.left)),R=Math.max(...o.map(x=>x.right));return Math.abs(n.top+n.height/2-b.top-b.height/2)<2&&n.right+8<b.left&&n.left-l<8&&R-b.right<8&&b.height<=46&&n.top>=Math.max(...o.map(x=>x.bottom))-2&&innerWidth>=R})()`);
 
   await fresh(); out['the link is there, on one line with Dismiss'] = await link() === 'link: Update these choices' && await row('.card[data-id="k:1"]') && await line() === '';
-  await t.wait(800); await press(); await t.wait(60); out['it says at once that they are on the way'] = await link() === 'New choices are on the way' && await row('.card[data-id="k:1"]');
+  await t.wait(800); await press(); await t.wait(60); out['it says at once that they are on the way'] = await link() === 'Updating choices…' && await row('.card[data-id="k:1"]');
   await t.wait(700); out['one request, with the question they saw'] = names(w.stored) === 'better k:1' && !!w.stored[0].body.asked && !!w.stored[0].body.n && !w.stored[0].body.wrote;
   out['no box opened, nothing is asked back'] = await t.js(`!document.querySelector('.sheet.show')&&!document.activeElement.closest('.ed')`);
-  await tap('k:1', 'h2'); await t.wait(800); out['the full view says the same, on one line'] = await link() === 'New choices are on the way' && await row('.sheet.show .foot'); await t.js(`dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`); await t.wait(700);
-  await open(MIN); await t.wait(500); out['and so it does when it is opened again'] = await link() === 'New choices are on the way';
+  await tap('k:1', 'h2'); await t.wait(800); out['the full view says the same, on one line'] = await link() === 'Updating choices…' && await row('.sheet.show .foot'); await t.js(`dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`); await t.wait(700);
+  await open(MIN); await t.wait(500); out['and so it does when it is opened again'] = await link() === 'Updating choices…';
   await tap('k:1', '.opt'); await t.wait(900); out['the old choices still answer'] = names(w.stored) === 'better k:1,answer k:1';
 
   // from the full view, with words begun under the card

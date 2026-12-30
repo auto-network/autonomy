@@ -38,7 +38,7 @@ test('whether anybody uses it comes first, then that it works', async t => {
     '27 joined since Jan 1. 8 connected in this hour.',
     '27 joined in the last seven days.',
     'Organizations connected today: 7.',
-    'Not counted: people who chose “This computer only”, people who only joined somebody’s organization, and us.',
+    'Not counted: people who chose “Local machine only”, people who only joined somebody’s organization, and us.',
     'The network is up.']);
 });
 
@@ -46,7 +46,7 @@ test('one, nobody, and a thousand', async t => {
   const say = async extra => (await open(t, { state: 'ok', use: use(extra), parts: parts(), certificates: null })).lines;
   assert.equal((await say({ people_today: 1, new_today: 0 }))[0], '1 person used the network today.');
   assert.equal((await say({ people_today: 1, new_today: 1 }))[0], '1 person used the network today, for the first time.');
-  assert.equal((await say({ people_today: 0, new_today: 0 }))[0], 'Nobody has used the network today yet.');
+  assert.equal((await say({ people_today: 0, new_today: 0 }))[0], 'No users today');
   const many = await say({ people_today: 1204, new_today: 1000, new_week_before: 40, connected_now: null });
   assert.equal(many[0], '1,204 people used the network today, 1,000 of them new.');
   assert.equal(many[1], '27 joined since Jan 1.');
@@ -78,7 +78,7 @@ test('without an answer there is no number and no zero, but what answers is said
   assert.match((await open(t, null)).text, /couldn't be read/);
 });
 
-test('room for new people, and the disk only when it fills up', async t => {
+test('room for new users, and the disk only when it fills up', async t => {
   const rows = async (c, extra) => [...(await open(t, { state: 'ok', use: use(extra), parts: parts(), certificates: c }))
     .root.querySelectorAll('.net-kv')].map(r => [...r.children].map(x => x.textContent));
   const calm = await rows(certificates({ waiting_at_most: 0 }));
@@ -96,7 +96,7 @@ test('the first day, and days without anybody, are words and no empty chart', as
   for (const days of [[day('2027-01-01', 0, 0)], [day('2027-01-01', 0, 0), day('2027-01-02', 0, 0)], [day('2027-01-01', 3, 3)]]) {
     const { root, lines } = await open(t, { state: 'ok', use: use({ ...none, days }), parts: parts(), certificates: null });
     assert.equal(root.querySelector('.net-bars'), null);
-    assert.deepEqual(lines.slice(1, 3), ['Not counted: people who chose “This computer only”, people who only joined somebody’s organization, and us.',
+    assert.deepEqual(lines.slice(1, 3), ['Not counted: people who chose “Local machine only”, people who only joined somebody’s organization, and us.',
       'The network is up.']);
   }
 });
@@ -104,7 +104,7 @@ test('the first day, and days without anybody, are words and no empty chart', as
 test('no day counted yet shows no empty chart', async t => {
   const { root, lines } = await open(t, { state: 'ok', parts: parts(), certificates: certificates(),
     use: use({ days: [], people_today: 0, new_today: 0, new_since_then: 0, connected_now: null, new_week: 0 }) });
-  assert.equal(lines[0], 'Nobody has used the network today yet.');
+  assert.equal(lines[0], 'No users today');
   assert.equal(root.querySelector('.net-bars'), null);
 });
 
@@ -114,11 +114,11 @@ test('a silent part is said as what it means, and a dead line of our own is not 
     parts: all.map((name, i) => ({ name, answers: !silent.includes(i) })) })).root.querySelectorAll('.nu-bad')].map(n => n.textContent);
   assert.deepEqual(await said(), []);
   assert.deepEqual(await said(0), ["The website doesn't open right now."]);
-  assert.deepEqual(await said(1, 2), ["New people can't register right now.",
+  assert.deepEqual(await said(1, 2), ["New users can't register right now.",
     "Links and dashboards can't be reached from outside right now."]);
   assert.deepEqual(await said(4), ["One of the servers that look up addresses doesn't answer. The other one still does."]);
   assert.deepEqual(await said(3, 4), ["People's addresses can't be looked up right now."]);
-  assert.match((await said(0, 1, 2, 3, 4)).join(), /^Nothing answers this computer\. Either/);
+  assert.match((await said(0, 1, 2, 3, 4)).join(), /^No connection to the network$/);
 });
 
 test('a part that could not be asked is neither up nor down', async t => {
@@ -129,7 +129,7 @@ test('a part that could not be asked is neither up nor down', async t => {
   assert.deepEqual(await said(true, true, true, true, true), ['The network is up.']);
   assert.deepEqual(await said(true, true, true, null, null), [unsure]);
   assert.deepEqual(await said(null, null, null, null, null), [unsure]);
-  assert.deepEqual(await said(true, false, true, true, null), ["New people can't register right now.", unsure]);
+  assert.deepEqual(await said(true, false, true, true, null), ["New users can't register right now.", unsure]);
   assert.deepEqual(await said(true, true, true, false, null),
     ["One of the servers that look up addresses doesn't answer.", unsure]);
 });

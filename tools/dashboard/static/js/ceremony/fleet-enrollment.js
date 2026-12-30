@@ -112,6 +112,13 @@ async function deriveServingMachineSeed(seed, genesisId, machineId) {
   }, key, 256));
 }
 
+/** The public key the computer `machineId` shows in the organization
+ * `genesisId`: what a removal names. */
+export async function servingMachinePub(seed, genesisId, machineId) {
+  const serving = await deriveServingMachineSeed(seed, genesisId, machineId);
+  try { return await ed25519PublicHex(serving); } finally { serving.fill(0); }
+}
+
 async function ed25519PublicHex(seed) {
   const pkcs8 = new Uint8Array(PKCS8_ED25519_PREFIX.length + seed.length);
   pkcs8.set(PKCS8_ED25519_PREFIX, 0);
@@ -193,8 +200,8 @@ async function mintRuntimeCredential({
 /** One ``fleet:sync`` persona certificate per organization, over this
  *  machine's per-organization SERVING machine key (auto-e2ufw:
  *  derive_serving_machine_key(root, genesis_id, machine_id)) -- the only
- *  machine identity with an organization axis, unlinkable across
- *  organizations and the same key the relay knows this machine by. The
+ *  machine identity with an organization axis: a different key in each
+ *  organization, and the same key the relay knows this machine by. The
  *  credential a co-member's machine checks on the org hello
  *  (graph://c2baad48-0a3 §1). Signed by the org persona, which only ever
  *  exists here, at unlock. */

@@ -1049,3 +1049,24 @@ async def test_the_audio_sent_is_counted_in_time_and_kept_after_closing(fake_whi
         await client.send_audio(b"\x00\x00" * 1600)                     # a tenth of a second at 16 kHz
     await client.close()
     assert client.audio_sent_ms == 1500
+
+
+@pytest.mark.asyncio
+async def test_a_callback_can_tell_where_its_segment_begins():
+    """The page tells a new sentence from the one it knows by where it begins in the sound, also when both begin with the same words."""
+    told: list[tuple[str, str, int | None]] = []
+
+    async def on_partial(text):
+        told.append(("partial", text, client.segment_start_ms))
+
+    async def on_final(text):
+        told.append(("final", text, client.segment_start_ms))
+
+    client = _new_client("ws://nobody.invalid", on_partial=on_partial, on_final=on_final)
+    assert client.segment_start_ms is None
+    await client._dispatch_segments([{"start": 1.5, "end": 2.5, "text": "book the room"}])
+    await client._dispatch_segments([
+        {"start": 1.5, "end": 2.5, "text": "book the room", "completed": True},
+        {"start": 4.0, "end": 5.0, "text": "book the hall"},
+    ])
+    assert told == [("partial", "book the room", 1500), ("final", "book the room", 1500), ("partial", "book the hall", 4000)]

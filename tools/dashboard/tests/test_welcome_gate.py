@@ -119,7 +119,7 @@ def test_empty_state_serves_welcome(test_client, monkeypatch):
     r = test_client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/welcome"
-    assert "<h1 class=\"ob-h1\">Reach your dashboard</h1>" in test_client.get("/pages/welcome").text
+    assert ">Connecting to your dashboard</h1>" in test_client.get("/pages/welcome").text
 
 
 def test_identity_without_org_serves_welcome(test_client, monkeypatch):
@@ -261,7 +261,7 @@ def test_welcome_route_always_served(test_client):
     assert "welcome.js" in r.text
     rail = test_client.get("/pages/welcome")
     assert rail.status_code == 200
-    assert "<h1 class=\"ob-h1\">Reach your dashboard</h1>" in rail.text
+    assert ">Connecting to your dashboard</h1>" in rail.text
 
 
 # ── Copy: interface, not engineering ──────────────────────────────────
@@ -352,11 +352,11 @@ def test_post_enrollment_sync_state_is_one_compact_binary_row(test_client):
     assert r.status_code == 200
     assert "data-fleet-sync='true'" in r.text
     assert "Getting everything from your other computer" in r.text
-    assert "Everything is here" in r.text
+    assert "Your settings are here" in r.text
     assert "/api/fleet/enrollment/local-sync-status" in SCRIPT
     assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 1' in r.text
-    assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 2' in r.text
-    assert 'ready && !comeBack && !fleetEnrollment && !fleetSync && step === 3' in r.text
+    for screen in ("reach", "ways", "org", "agents"):
+        assert f"ready && !comeBack && !fleetEnrollment && !fleetSync && walkScreen() === '{screen}'" in r.text
 
 
 def test_unlock_presents_fleet_ceremony_even_with_a_session(test_client, monkeypatch):
@@ -404,10 +404,10 @@ def test_invitation_context_detected_and_carried():
 
 def test_design_variants_present():
     """The three committed design states render (fresh / mid / ready)."""
-    assert "step === 1" in TEMPLATE   # fresh
-    assert "step === 2" in TEMPLATE   # organization
-    assert "step === 3" in TEMPLATE   # ready
-    assert "Get started" in TEMPLATE
+    walk = (Path(hb.__file__).parent / "templates" / "partials" / "welcome-walk.html").read_text()
+    for screen in ("you", "org", "look"):
+        assert f"walkScreen() === '{screen}'" in walk
+    assert "step === 1" in TEMPLATE and "Get started" in TEMPLATE   # the old order, behind its switch
 
 
 def test_collaborative_org_excludes_followed_mirror(monkeypatch):
@@ -502,7 +502,7 @@ def test_a_computer_with_an_unused_install_code_offers_no_beginning(test_client,
     rail = test_client.get("/pages/welcome")
     assert "data-fleet-enrollment='{\"status\": \"asking\"}'" in rail.text
     # Every step of the ordinary set-up stands behind this one word.
-    steps = [line for line in rail.text.splitlines() if "x-if=\"ready" in line and "step ===" in line]
+    steps = [line for line in rail.text.splitlines() if "x-if=\"ready" in line and ("step ===" in line or "walkScreen() ===" in line)]
     assert len(steps) >= 6 and all("!fleetEnrollment" in line for line in steps)
     monkeypatch.setattr(install_code, "waiting", lambda store=None: None)
     assert "\"asking\"" not in test_client.get("/pages/welcome").text

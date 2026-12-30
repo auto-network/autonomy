@@ -45,7 +45,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     const sent = await t.js('sent[0]'); out['it goes to the one who answers, once'] = sent.overview === true && sent.org === 'o' && sent.text === 'Good. And the key?' && !sent.ask && await t.js('sent.length') === 1;
     out['it shows at once, alone'] = /^You\s+Good\. And the key\?\s+Lending desk\s+Lending desk has it\.$/.test((await text('.say .ex')).trim()) && await value() === '';
     await next(`k=>{k.lines.push({id:'msg:k1',who:'you',text:'Good. And the key?',at:'2026-12-22T21:57:00Z',state:'delivered'});k.state='working'}`); await t.wait(100);
-    out['busy is said'] = /It.s finishing something first\. Your message is in\./.test(await text('.say .ex'));
+    out['busy is said'] = /Session busy\. Message queued\./.test(await text('.say .ex'));
     await next(add(8, 'It is under the mat.', `k.state='idle'`)); await t.wait(100); out['its answer takes the place'] = /And the key\?\s+Lending desk\s+It is under the mat\.$/.test((await text('.say .ex')).trim());
     await t.js('failNext=1'); await write('Lost?'); await send(); await t.wait(150); out['a failed one stays in the box'] = await value() === 'Lost?' && !/Lost\?/.test(await text('.say .ex'));
     await t.js(`document.activeElement.blur()`); await t.wait(2700); await next(add(9, 'One more thing.')); await t.wait(200); out['it counts as one new thing'] = await t.js(`SUMMARY_COUNTS().fresh`) === 1;
@@ -58,7 +58,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
       await t.go(url + 'status', w, h); await t.wait(200);
       out['a status card ends above it at ' + w + 'x' + h] = await t.js(`document.querySelector('.card').dataset.id==='status:a'&&[...document.querySelectorAll('.card')].every(c=>c.getBoundingClientRect().bottom<=document.querySelector('.ex').getBoundingClientRect().top+1)&&document.documentElement.scrollHeight<=innerHeight`);
     }
-    await t.go(url + 'x', 402, 874); await next(`k=>{k.lines.push({id:'msg:w',who:'you',text:'Hello?',at:'2026-12-22T21:58:00Z',state:'waiting'})}`); await t.wait(150); out['not delivered is said as that, no more'] = /Not delivered yet; it keeps trying\.$/.test((await text('.say .ex')).trim());
+    await t.go(url + 'x', 402, 874); await next(`k=>{k.lines.push({id:'msg:w',who:'you',text:'Hello?',at:'2026-12-22T21:58:00Z',state:'waiting'})}`); await t.wait(150); out['not delivered is said as that, no more'] = /Not delivered yet. Retrying…$/.test((await text('.say .ex')).trim());
     await t.go(url + 'silent', 402, 874); out['nothing said yet: only the box'] = await t.js(`!document.querySelector('.ex')&&document.querySelector('.say .tx').dataset.hint.replace(/^(Reply to|Message) /,'')==='Lending desk'`);
 await t.go(url + 'none', 402, 874); out['nobody answers: as before'] = await t.js(`!document.querySelector('.ex')&&document.querySelector('.say .ed').hidden&&/Answer the question/.test(document.querySelector('.say .need').textContent)`);
     // it belongs to the overview: its questions' button is on the card, a section has its own box, and words never cross over to somebody they weren't begun for

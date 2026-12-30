@@ -41,12 +41,12 @@ const script = `(async()=>{
   await browser('set', 'viewport', '402', '874');
   await browser('open', 'http://127.0.0.1:' + server.address().port + '/');
   const o = JSON.parse(JSON.parse(await browser('eval', script)));
-  assert.equal(o.text, 'The app is updating itself | It\u2019s taking a little longer than usual. You can keep working. | Being added | Front page: the rows move under a finger | Front page builder');
+  assert.equal(o.text, 'The app is updating itself | Taking longer than usual | Being added | Front page: the rows move under a finger | Front page builder');
   assert.equal(o.link, '/session/autonomy/s1');
   assert.equal(o.order, 'Not connected. The app is updating itself');
   assert.equal(o.icons, 2);
   assert.equal(o.paused, 'Queued agent work has stopped. The app is updating itself 2');
-  assert.equal(o.pausedText, 'Queued agent work has stopped | Signing in to the model\u2019s account failed. Sign in again, then press Resume. The sessions you talk to go on. | See what stopped it');
+  assert.equal(o.pausedText, 'Queued agent work has stopped | Signing in to the model\u2019s account failed. Sign in again, then press Resume. Your sessions are not affected. | See what stopped it');
   assert.equal(o.moved, 0);
   assert.equal(o.did, 'retry,reload,dismiss');
   assert.equal(o.small, 0);

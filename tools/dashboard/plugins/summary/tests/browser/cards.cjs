@@ -53,7 +53,7 @@ const server = http.createServer((q, r) => { r.setHeader('Content-Type', 'text/h
     await t.tap('.topics [data-id=a]'); await t.wait(500);       // the summary of everything is the first card; its section shows this one
     await t.tap('.card h2'); await t.wait(800);
     out.noJobOnTheCard = !/written again/i.test(await t.js(`${$('.card')}.innerText`)); await t.js(`[...document.querySelectorAll('.sheet .plain')].find(b=>/Have this written again/.test(b.textContent)).click()`); await t.wait(80);
-    out.oldTextStays = await t.js('sent.length') === 1 && /The desk is ready/.test(await t.js(`${$('.sheet')}.innerText`)) && /Being written again/.test(await t.js(`${$('.sheet')}.innerText`));
+    out.oldTextStays = await t.js('sent.length') === 1 && /The desk is ready/.test(await t.js(`${$('.sheet')}.innerText`)) && /Rewriting/.test(await t.js(`${$('.sheet')}.innerText`));
     await next(`o=>{o.topics[0].run={state:'idle',why:'x'};o.topics[0].status={...o.topics[0].status,at:'2026-12-22T22:00:20Z',where:'The desk is open.'}}`); await t.wait(700);
     out.newTextInPlace = await t.js(`(s=>s.classList.contains('open')&&/The desk is open/.test(s.innerText)&&/Updated just now/.test(s.innerText)&&s.querySelector('h2').classList.contains('glow'))(${$('.sheet')})`);
     await t.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});

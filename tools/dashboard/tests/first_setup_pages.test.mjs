@@ -18,10 +18,11 @@ const answer = (status, body) => Promise.resolve({
 
 function codePage(hash, reply) {
   const sent = [];
-  const dom = new JSDOM(read('templates', 'first-setup.html'), {
+  const dom = new JSDOM(read('templates', 'first-setup.html').replace('__LINE__', () => read('static', 'js', 'setup-line.js')), {
     url: 'https://192.168.1.20:8080/first-setup' + hash,
     runScripts: 'dangerously',
     beforeParse(w) {
+      w.setInterval = () => 0;   // the line that watches the connection has tests of its own
       w.fetch = (url, init) => { sent.push([url, JSON.parse(init.body).code]); return reply(); };
     },
   });

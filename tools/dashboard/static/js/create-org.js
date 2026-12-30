@@ -124,13 +124,12 @@
 
   function _formHtml() {
     return '<h1 class="ob-title" data-testid="create-org-title">Create an organization</h1>' +
-      '<p class="ob-lede">Share your work with family, a team or a company.</p>' +
       _orgFeaturesHtml() +
       '<label class="ob-label" for="create-org-name">Make it snappy</label>' +
       '<div class="ob-namerow" id="create-org-namerow">' +
       '<span id="create-org-markslot" class="contents">' + _markHtml() + '</span>' +
       '<input id="create-org-name" data-testid="create-org-name" type="text" autocomplete="off" maxlength="45" ' +
-      'placeholder="Its name" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
+      'aria-label="Name of the organization" class="ob-field" value="' + _esc(S.name) + '"' + (S.founding ? ' readonly' : '') + '>' +
       '</div>' +
       '<span id="create-org-pickerslot" class="contents">' + (S.founding ? '' : _pickerHtml()) + '</span>' +
       '<p id="create-org-error" data-testid="create-org-error" class="ob-error' +
@@ -180,14 +179,13 @@
   }
   function foundingErrorText(e, name) {
     if (e && e.status === 409) {
-      return 'That name is already in use here \u2014 organization names need to be unique.';
+      return 'Name taken\nChoose another name';
     }
     if (_partly(e)) {
-      return (name || 'The organization') + ' was only partly created. Try again to finish it. '
-        + 'If you leave it, the name stays taken on this computer.';
+      return 'Organization not finished';
     }
-    if (e && e.progress) return (name || 'The organization') + ' could not be created. Try again.';
-    return (e && e.message) || 'Could not create the organization.';
+    if (e && e.progress) return 'Couldn\u2019t create the organization';
+    return (typeof window !== 'undefined' && window.AutonomyLine && window.AutonomyLine.unanswered(e)) || (e && e.message) || 'Couldn\u2019t create the organization';
   }
   function foundingErrorDetail(e) {
     var progress = e && e.progress;
@@ -203,10 +201,10 @@
   // in run 5): shown on the create page, so the page after Create is only
   // "<name> is ready" and Continue back to onboarding.
   var _ORG_SLIDES = [
-    ['Bring your people', 'Invite the people you work with. Everyone keeps their own space and shares what they choose.'],
+    ['Invite members', 'Everyone keeps their own space and shares what they choose.'],
     ['Share what you make', 'Notes, slides, designs and folders, the same on every computer.'],
-    ['Assistants that work together', 'Your organization’s assistants share skills and hand work to each other.'],
-    ['Knowledge that stays', 'What your organization learns is kept, and anyone in it can find it again.'],
+    ['Agents that work together', 'Your organization’s agents share skills and hand work to each other.'],
+    ['Knowledge that grows', 'What your organization learns is kept, and anyone in it can find it again.'],
   ];
 
   function _doneHtml() {
@@ -239,7 +237,7 @@
     overlay.className = 'ob-theme';
     overlay.innerHTML =
       '<div class="ob-screen">' +
-      '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span></div>' +
+      '<div class="ob-top"><span class="ob-imprint">' + _MARK + ' Autonomy</span>' + (S.count ? '<span class="wk-count">' + _esc(S.count) + '</span>' : '') + '</div>' +
       '<div class="ob-body">' +
       (S.phase === 'form' ? _formHtml() : _doneHtml()) +
       '</div></div>';
@@ -449,6 +447,7 @@
   function open(opts) {
     opts = opts || {};
     S = { entry: opts.entry === 'onboarding' ? 'onboarding' : 'standalone',
+          count: opts.count || '',      // where the set-up stands, as its other pages say it
           phase: 'form', name: '', color: '', icon: '',
           pickerOpen: false, busy: false, error: '',
           // {createOrganization, openRoot}: the founding ceremony, injected

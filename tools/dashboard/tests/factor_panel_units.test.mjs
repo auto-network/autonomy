@@ -12,6 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  oldPasswordLines,
   buildModelV3, stagedOperations, desiredPolicy, factorAuthority, credentialsPanel,
   satisfyingSets, describeStagedChanges, requiredSlotEnrollments,
 } from '../static/js/factor-management.js';
@@ -484,4 +485,13 @@ test('removing two passkeys narrates both, by the names shown on their rows', ()
   c.remove(c.passkeys, b, null);
   const lines = describeStagedChanges(c);
   assert.deepEqual(lines.sort(), ['Remove passkey “This Mac”', 'Remove passkey “iPhone”'].sort());
+});
+
+test('what became of the old password\'s sign-ins is said as it is', () => {
+  const lines = oldPasswordLines;
+  assert.deepEqual(lines(null), []);
+  assert.deepEqual(lines({ ended: true, other_computers: false }), ['Other sign-ins with your old password have ended here.']);
+  assert.equal(lines({ ended: true, other_computers: true }).length, 2);
+  assert.deepEqual(lines({ ended: false, other_computers: true }),
+    ['Other sign-ins with your old password could not be ended. They can last up to 7 more days.']);
 });

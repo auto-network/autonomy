@@ -354,6 +354,67 @@ def test_inject_echo_verified_pastes_before_enter(monkeypatch):
     assert [call[0] for call in calls] == ["capture", "paste", "capture", "enter"]
 
 
+class _Screen:
+    """A harness whose screen shows what was pasted only *late* seconds after
+    the paste; the first *lost* pastes never arrive. Time runs only in here."""
+
+    def __init__(self, monkeypatch, *, late=0.0, lost=0, shows=lambda m: m, noise=lambda now: ""):
+        from tools.dashboard import server
+        self.now, self.pastes, self.enters, self.looks = 0.0, [], [], 0
+        self.late, self.lost, self.shows, self.noise = late, lost, shows, noise
+        monkeypatch.setattr(server, "time", SimpleNamespace(
+            monotonic=lambda: self.now, sleep=lambda s: setattr(self, "now", self.now + s), time=lambda: self.now))
+        monkeypatch.setattr(server, "_run_tmux_capture", self.look)
+        monkeypatch.setattr(server, "tmux_paste_checked_sync", lambda _n, m, *, timeout: self.pastes.append((self.now, m)))
+        monkeypatch.setattr(server, "tmux_enter_checked_sync", lambda _n, *, timeout: self.enters.append(self.now))
+        self.start = lambda message, harness="claude", deadline=30: server._inject_echo_verified(
+            tmux_name="auto-life", message=message, harness_name=harness, deadline=deadline)
+
+    def look(self, _name, *, timeout=None):
+        self.looks += 1
+        there = [self.shows(m) for at, m in self.pastes[self.lost:] if self.now >= at + self.late]
+        return "> " + " ".join(there) + self.noise(self.now)
+
+
+LONG = "\n".join(f"Line {i} of a first message for a session." for i in range(30))
+
+
+@pytest.mark.parametrize("message, shows", [("Lifecycle hello", lambda m: m), (LONG, lambda _m: "[Pasted text #1 +29 lines]")])
+@pytest.mark.parametrize("late", [0.0, 3.0, 9.0])
+def test_a_message_that_shows_late_is_pasted_once(monkeypatch, message, shows, late):
+    screen = _Screen(monkeypatch, late=late, shows=shows)
+    screen.start(message)
+    assert len(screen.pastes) == 1 and len(screen.enters) == 1
+    assert late <= screen.enters[0] <= late + 0.41
+    if not late:
+        assert screen.enters == [0.2] and screen.looks == 2, "the usual start is as fast as it was"
+
+
+def test_a_paste_that_was_lost_is_repeated_and_looked_for_right_before(monkeypatch):
+    screen = _Screen(monkeypatch, lost=1)
+    screen.start(LONG)
+    assert [round(at) for at, _ in screen.pastes] == [0, 10] and len(screen.enters) == 1
+
+
+def test_a_screen_that_changes_by_itself_is_not_taken_for_the_message(monkeypatch):
+    screen = _Screen(monkeypatch, lost=1, noise=lambda now: " a hint" if now > 2 else "")
+    screen.start(LONG)
+    assert len(screen.pastes) == 2 and screen.enters[0] > 10
+    resumed = _Screen(monkeypatch, late=3, shows=lambda _m: "[Pasted text #2 +29 lines]", noise=lambda _now: " [Pasted text #1 +29 lines]")
+    resumed.start(LONG)
+    assert len(resumed.pastes) == 1 and 3 <= resumed.enters[0] < 3.5, "an earlier one on the screen is not this one"
+    other = _Screen(monkeypatch, late=3, shows=lambda _m: "(30 lines)")
+    other.start(LONG, harness="grok")
+    assert len(other.pastes) == 1 and 3 <= other.enters[0] < 3.5, "of another harness a change counts, as before"
+
+
+def test_a_message_that_never_shows_ends_at_the_deadline(monkeypatch):
+    screen = _Screen(monkeypatch, late=1e9)
+    with pytest.raises(TimeoutError, match="injecting timed out"):
+        screen.start(LONG)
+    assert len(screen.pastes) == 3 and not screen.enters and 30 <= screen.now < 30.5
+
+
 def test_inject_echo_verified_codex_submits_once_without_visible_echo(monkeypatch):
     """Codex can hold a paste without exposing its bytes to capture-pane.
 
@@ -478,7 +539,7 @@ def test_an_assistant_that_ends_at_once_is_said_at_once(monkeypatch, tmp_path):
         looks = iter(answers)
         monkeypatch.setattr(server, "_container_exists", lambda name: next(looks))
         server._wait_for_prompt(tmux_name="auto-life", deadline=server.time.monotonic() + 5, in_container=True, **kw)
-    with pytest.raises(launch_failures.LaunchFailure, match="ended as soon as it had started"):
+    with pytest.raises(launch_failures.LaunchFailure, match="stopped right after its start"):
         wait([True, False, None, False, True, False, False])
     # Nobody looks where there is no container here, and one look is no proof.
     monkeypatch.setattr(server, "_container_exists", lambda name: pytest.fail("looked"))

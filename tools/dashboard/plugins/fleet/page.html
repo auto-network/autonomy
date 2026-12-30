@@ -116,9 +116,9 @@
        </div>
        <template x-if="draft==='autonomy' && firstAddress()">
         <div class="ra-names" data-testid="remote-access-names">
-         <label><span>This computer’s name</span><input class="rename-input" x-model="machineName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-         <label x-show="!domainFixed()"><span>Your domain</span><input class="rename-input" x-model="domainName" :readonly="!!ownName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-         <label x-show="!domainFixed()"><span>Ending</span><select class="rename-input" x-model="ending" :disabled="!!ownName" data-testid="remote-access-ending"><template x-for="end in endings" :key="end"><option :value="end" x-text="'.' + end"></option></template></select></label>
+         <label><span>Computer name</span><input class="rename-input" x-model="machineName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+         <label x-show="!domainFixed()"><span>Account name</span><input class="rename-input" x-model="domainName" :readonly="!!ownName" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+         <label x-show="!domainFixed()"><span>Subdomain and domain</span><select class="rename-input" x-model="ending" :disabled="!!ownName" data-testid="remote-access-ending"><template x-for="end in endings" :key="end"><option :value="end" x-text="'.' + end"></option></template></select></label>
          <p class="ra-link" x-show="addressShown()" x-text="addressShown()"></p>
         </div>
        </template>
@@ -146,8 +146,20 @@
      <button type="button" x-show="!machine.isLocalMachine && confirmRemove!==machine.entryId && renamingId!==machine.entryId" class="action-btn danger" @click="confirmRemove=machine.entryId">Remove from fleet</button>
      <div class="action-confirm" x-show="confirmRemove===machine.entryId && renamingId!==machine.entryId"><button type="button" class="action-btn" @click="confirmRemove=null">Keep machine</button><button type="button" class="action-btn danger" @click="beginRemove(machine)">Confirm removal</button></div>
     </div>
+    <p class="ra-note bad" role="alert" data-testid="machine-action-error" x-show="actionErrors[machine.entryId]" x-text="actionErrors[machine.entryId]"></p>
    </div>
   </article>
+ </template>
+</div>
+<div x-data="removedComputers()" @fleet:removed.window="load()">
+ <template x-for="row in rows" :key="row.machine_id">
+  <section class="invitation-card" aria-label="Removed computer" data-testid="fleet-removed" :data-state="row.state">
+   <h2 x-text="title(row, (slug) => orgIdentity(slug))"></h2>
+   <p class="activity-caption num" role="status" x-text="line(row)"></p>
+   <template x-for="text in remains(row, (slug) => orgIdentity(slug))" :key="text"><p class="activity-caption num" x-text="text"></p></template>
+   <div class="invitation-buttons images-try" x-show="unfinished(row)"><button type="button" :disabled="!!busy" @click="disconnect(row)" x-text="button(row, (slug) => orgIdentity(slug))"></button></div>
+   <p class="activity-caption" role="alert" x-show="error" x-text="error"></p>
+  </section>
  </template>
 </div>
 <section class="invitation-card" aria-label="Session images" data-testid="fleet-images" x-data="imagesRenewal()" x-show="renewal">
@@ -167,15 +179,15 @@
  </div>
  <ol class="inv-steps" data-testid="fleet-invite-steps">
   <li>Activate an invitation here.</li>
-  <li>On the other computer, open the link, or install Autonomy with the install code.</li>
+  <li>On the other computer, install Autonomy with the install code.</li>
   <li>Approve it here when both screens show the same code.</li>
  </ol>
- <div class="invitation-code" x-show="invitation.url" x-text="invitation.url"></div>
  <div class="invitation-buttons">
-  <button type="button" x-show="invitation.url" @click="copyValue(invitation.url,'link')" x-text="copied?'Link copied':'Copy invitation link'"></button>
-  <button type="button" x-show="invitation.bootstrapCode" @click="copyValue(invitation.bootstrapCode,'install')" x-text="bootstrapCopied?'Code copied':'Copy install code'"></button>
+  <button type="button" x-show="invitation.status==='active' && invitation.bootstrapCode" @click="copyValue(invitation.bootstrapCode,'install')" x-text="bootstrapCopied?'Code copied':'Copy install code'"></button>
   <button type="button" class="invite-toggle" :disabled="inviteBusy || invitation.status==='publishing'" :class="{deactivate:invitation.status==='active'}" @click="invitation.status==='active'?beginDisableInvite():beginActivateInvite()" x-text="invitation.status==='active'?'Deactivate Invitation':invitation.status==='publishing'?'Publishing…':'Activate Invitation'"></button>
  </div>
+ <div class="invitation-buttons" x-show="invitation.linkStands && !inviteBusy" role="alert"><p class="activity-caption" style="margin-top:12px">This invitation no longer works on this computer, but its public link is still there.</p>
+  <button type="button" @click="disableInvitation()">Try again</button></div>
  <p class="activity-caption" x-show="copyError" x-text="copyError"></p>
  <p class="activity-caption" role="alert" x-show="invitationError" x-text="invitationError"></p>
 </section>

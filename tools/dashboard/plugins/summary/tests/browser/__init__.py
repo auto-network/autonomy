@@ -9,6 +9,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from tools.test_guard import waiting
+
 #: As many browsers as test_page.py has parts: pytest gives a whole file to one worker.
 PLACES = 4
 #: The checks that only have to pass.
@@ -21,7 +23,7 @@ CHECKS = [
     "comments_first", "answer_shown", "picked", "inside", "tap_opens", "one_dismiss", "orgs", "first_session", "row", "clear",
     "clear_engine", "send_last", "send_touched", "picture", "final", "quiet", "sign_in", "wide_words", "areas", "look_again", "links",
     "still_loading", "no_answer", "whole_reply", "question_filter", "line_chat", "first_minute", "stopped", "stopped_small", "stopped_wide",
-    "card_links", "auto_frame", "control", "signin_refused",
+    "card_links", "auto_frame", "control", "signin_refused", "auto_shown", "first_cards",
 ]
 
 
@@ -35,18 +37,23 @@ def _place():
     """One of the places, whoever on this computer runs these tests."""
     locks = [open(Path(tempfile.gettempdir()) / f"front-page-browser-tests-{n}.lock", "w") for n in range(PLACES)]
     try:
-        while True:
-            for lock in locks:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                yield
-                return
-            time.sleep(0.2)
+        with waiting():                 # standing in line isn't the test running
+            _take(locks)
+        yield
     finally:
         for lock in locks:
             lock.close()
+
+
+def _take(locks: list) -> None:
+    while True:
+        for lock in locks:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            return
+        time.sleep(0.2)
 
 
 def run(name: str) -> str:

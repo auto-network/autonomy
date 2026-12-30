@@ -42,6 +42,7 @@ from tools.graph.schemas.network_identity import (
 from tools.network.idkit import KeyPair, Subject, canonical_json, issue_cert
 from tools.network.registry.signing import sign_request
 from tools.network.relaykit import attachment_download
+from tools.network.relaykit import connector as connector_module
 from tools.network.relaykit.connector import TunnelConnector
 from tools.network.relaykit.viewer import ViewerChannel
 
@@ -235,6 +236,59 @@ async def _stop(connector, task):
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
+
+
+@pytest.mark.timeout(120)
+def test_a_slow_computer_answers_a_page_that_asks_for_everything_at_once(stack, tmp_path, monkeypatch):
+    """What waits behind a slow answer is limited (connector._VisitQueue). A
+    page sends its next request when the last is answered; this visitor sends
+    all of them first, for every file twenty times over."""
+    contents = [os.urandom(20_000 + n) for n in range(40)]
+    paths = [tmp_path / f"file-{n}.bin" for n in range(len(contents))]
+    for path, content in zip(paths, contents):
+        path.write_bytes(content)
+    note_id = graph_ops.create_note(
+        "\n".join(f"![a]({{{n + 1}}})" for n in range(len(paths))), title="Many",
+        attachments=[str(path) for path in paths], org=ORG)["id"]
+    token = publish_note_link(stack["db"], note_id)
+    cache_note_grant(token, note_id)
+    serve, waiting = stack["connector"]._handler.for_channel, []
+
+    async def slow_for_channel(*args):
+        answer = await serve(*args)
+
+        async def slow(*request):
+            waiting.append(max(q.qsize() for q in queues))
+            await asyncio.sleep(0.01)
+            return await answer(*request)
+        return slow
+    monkeypatch.setattr(stack["connector"]._handler, "for_channel", slow_for_channel)
+    queues, made = [], connector_module._VisitQueue
+    monkeypatch.setattr(connector_module, "_VisitQueue", lambda: queues.append(made()) or queues[-1])
+
+    async def run():
+        task = await _connected(stack["connector"])
+        try:
+            files = await _fetch_manifest(stack["port"], token, stack["root_pub"])
+            assert len(files) == len(contents)
+            asked = [entry for entry in files for _ in range(20)]
+            channel = await ViewerChannel.connect(
+                f"ws://127.0.0.1:{stack['port']}", token,
+                link_pub=_link_key(token).public_hex, org=ORG_UUID)
+            async with channel:
+                async def ask():
+                    for entry in asked:
+                        await channel.send_message(canonical_json({
+                            "v": 1, "op": "attachment.fetch", "ref": entry["ref"], "offset": 0, "length": WINDOW}))
+                asking = asyncio.create_task(ask())
+                for entry in asked:
+                    got = b"".join([message[9:] async for message, _final in channel.recv_message_stream()])
+                    assert hashlib.sha256(got).hexdigest() == entry["raw_sha256"]
+                await asking
+        finally:
+            await _stop(stack["connector"], task)
+    asyncio.run(run())
+    assert max(waiting) > 300           # they did wait in line
 
 
 def test_end_to_end_download_reconstructs_and_hashes(stack, tmp_path):

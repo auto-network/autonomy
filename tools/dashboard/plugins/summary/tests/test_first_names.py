@@ -95,7 +95,8 @@ def test_another_sections_name_is_not_taken_and_stays(page):
     assert page.names() == ["Late tools 2", "Late tools"]
 
 
-def test_the_names_are_those_the_first_sessions_text_gives():
+def test_the_first_sessions_text_gives_only_names_that_say_what_it_is_about():
     text = (Path(runtime.__file__).parents[1] / "getting_started/settings/primer_getting_started.json").read_text()
     given = re.findall(r"MD'\\n# ([^\\]+)\\n", text) + re.findall(r'--section \\"([^"\\]+)\\"', text)
-    assert len(given) == 2 and {asks.slug(x, 48) for x in given} == set(quiet.FIRST_NAMES)
+    assert sorted(given) == ["Planning your trip", "Your trip"]          # examples of names that say what the wish is about
+    assert not {asks.slug(x, 48) for x in given} & set(quiet.FIRST_NAMES)

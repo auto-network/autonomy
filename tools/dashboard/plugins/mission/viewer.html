@@ -2443,7 +2443,7 @@
     });
     events.sort(function (a, b) { return b.d - a.d; });
     if (!events.length){ v.appendChild(el("div","mc-empty",
-      "Nothing has happened yet \u2014 the feed builds itself from what the pillars record.")); return v; }
+      "No activity yet")); return v; }
     var CATS = [
       {key:"blocking", word:"blocking", mark:"\u2298", color:"var(--crit)"},
       {key:"progress", word:"progress", mark:"\u27F3", color:"var(--warn)"},
@@ -2820,7 +2820,7 @@
     });
     comp.appendChild(send);
     comp.appendChild(el("div","qhint",
-      "A free conversation with the pillar \u2014 nothing here is tracked. "
+      "Conversation with the pillar. Not tracked. "
       + "The pillar decides what becomes a question, a decision, or a task."));
     renderHead(); renderLog();
     v.appendChild(head); v.appendChild(log); v.appendChild(comp);

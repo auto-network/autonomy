@@ -29,7 +29,6 @@
     waysShown: false,
     waysPasswordSet: false,
     waysPasskey: '',          // '', 'made', 'later'
-    waysPasskeyOpens: false,
     waysSettling: false,      // the passkey's row stands there since a moment
     waysBusy: '',             // 'code', 'password', 'passkey'
     waysSaid: '',
@@ -56,9 +55,9 @@
       } catch (e) { this.waysError = this.waysSays(e); }
     },
     waysSays(e) {
-      if (!e || !e.message || e.name === 'TypeError') return 'Autonomy didn’t answer. Try again in a moment.';
+      if (!e || !e.message || e.name === 'TypeError') return (window.AutonomyLine && window.AutonomyLine.unanswered(e)) || 'Couldn’t connect';
       var said = e.message.charAt(0).toUpperCase() + e.message.slice(1);
-      return /[.!?]$/.test(said) ? said : said + '.';
+      return said;
     },
     // Which of the three is open now; 3: none, all are through.
     waysRow() {
@@ -73,10 +72,7 @@
     waysLede() {
       var at = '';
       try { at = this.onItsComputer() ? '' : location.hostname; } catch (e) { /* no address */ }
-      if (at) return 'You’re at ' + at + ' now. ' + (this.waysAtTheDoor() && this.waysPasskey !== 'made'
-        ? 'From today on, a passkey opens it.' : 'This is where you sign in from today on.');
-      // Only when it is so: a passkey that can't hold the key opens nothing by itself.
-      return this.waysPasskey === 'made' && this.waysPasskeyOpens ? 'Each one opens your account by itself.' : '';
+      return at ? 'Your address: ' + at : '';
     },
     waysGroups() { return this.waysCode ? this.waysCode.split('-') : []; },
     // The code with its hyphens, which stay outside what is wrapped.
@@ -86,23 +82,23 @@
     waysCopy(node) {
       var self = this;
       var mark = function () {
-        self.waysSaid = 'Marked. Copy it from here.';
+        self.waysSaid = 'Code selected';
         try {
           var range = document.createRange(), sel = window.getSelection();
           range.selectNodeContents(node); sel.removeAllRanges(); sel.addRange(range);
-        } catch (e) { self.waysSaid = 'It couldn’t be copied. Write it down.'; }
+        } catch (e) { self.waysSaid = 'Couldn’t copy'; }
       };
       if (!navigator.clipboard) { mark(); return Promise.resolve(); }
       return navigator.clipboard.writeText(this.waysCode).then(function () { self.waysSaid = 'Copied.'; }, mark);
     },
     async waysPdf() {
       var pdf = window.AutonomyRecoveryPdf;
-      if (!pdf) { this.waysSaid = 'The PDF couldn’t be made. Copy the code instead.'; return; }
+      if (!pdf) { this.waysSaid = 'Couldn’t create the PDF'; return; }
       try {
         var day = new Date().toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
-        this.waysSaid = await pdf.save(this.waysCode, day) === 'shared' ? '' : 'Look in your downloads. Print it or move it to a safe place.';
+        this.waysSaid = await pdf.save(this.waysCode, day) === 'shared' ? '' : 'Saved to Downloads';
       } catch (e) {
-        if (!e || e.name !== 'AbortError') this.waysSaid = 'The PDF couldn’t be made. Copy the code instead.';
+        if (!e || e.name !== 'AbortError') this.waysSaid = 'Couldn’t create the PDF';
       }
     },
     async waysSavedIt() {
@@ -117,13 +113,6 @@
     },
 
     // ── 2 · the password ──
-    // Finished here while the address is still coming: a browser keeps a
-    // password for the address it was typed at.
-    waysKeeps() {
-      var st = this.reachStatus || this.reach || {}, elsewhere = false;
-      try { elsewhere = this.staying() && new URL(st.origin).origin !== location.origin; } catch (e) { /* no other address */ }
-      return 'We recommend a password manager, like your browser’s or Apple’s Keychain.' + (elsewhere ? ' Your browser saves the password for this address only.' : '');
-    },
     // The meter is the rule's own (ceremony/password-policy.js): what it
     // refuses can't be saved, and is said while one types, not afterwards.
     waysMeter() {
@@ -167,11 +156,11 @@
       try { return st.mode === 'autonomy' && new URL(st.origin).origin === location.origin; } catch (e) { return false; }
     },
     waysWithout(when) {
-      var then = ' This address lets this browser in for 12 hours at most. After that, open it from your computer, with your password.';
-      if (when === 'later') return 'Not now.' + (this.waysAtTheDoor() ? then : ' You can add one in your profile.');
-      if (when === 'cannot') return this.waysAtTheDoor() ? 'This browser can’t make a passkey.' + then : 'This browser can’t make one here. You sign in with your password.';
-      return this.waysAtTheDoor() ? 'This address opens with a passkey: your face, your fingerprint or this device’s lock. Without one, it lets this browser in for 12 hours at most.'
-        : 'Your face, your fingerprint or this device’s lock.';
+      var then = 'Access from here ends after 12 hours';
+      if (when === 'later') return this.waysAtTheDoor() ? then : 'Add one later in your profile';
+      if (when === 'cannot') return 'Not supported in this browser' + (this.waysAtTheDoor() ? '. ' + then : '');
+      return this.waysAtTheDoor() ? 'Face, fingerprint or device lock. Without a passkey, access from here ends after 12 hours.'
+        : 'Face, fingerprint or device lock';
     },
     waysPasskeyPossible() {
       var ob = window.AutonomyOnboarding;
@@ -181,18 +170,16 @@
     waysPasskeyNeedsPassword() { return this.waysPasswordSet && !typed; },
     async waysCreatePasskey() {
       if (this.waysSettling) return;
-      if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Type your password.'; return; }
+      if (this.waysPasskeyNeedsPassword() && !this.waysPassword) { this.waysError = 'Enter your password'; return; }
       await this.waysDo('passkey', async function () {
-        var made = { opens: false };
         try {
-          made = await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
+          await window.AutonomyOnboarding.createPasskey(typed || this.waysPassword);
         } catch (e) {
           if (e && e.abandoned) return;            // given up by "Not now": no error
           // This device has one for this address already: then it is there.
           if (!/already enrolled/.test((e && e.message) || '')) throw this.waysPasskeySays(e);
         }
         this.waysPassword = '';
-        this.waysPasskeyOpens = made.opens === true;
         this.waysPasskey = 'made';
       });
     },
@@ -200,11 +187,11 @@
     // doesn't answer are something else than a passkey that wasn't made.
     waysPasskeySays(e) {
       if (e && e.name === 'TypeError') return e;
-      if (/password/.test((e && e.message) || '')) return new Error('That password isn’t right. Try again.');
+      if (/password/.test((e && e.message) || '')) return new Error('Wrong password');
       // Made, but not entered, so it is taken back and never ticked; which of
       // the two happened the key's part says in a sentence.
       if (e && e.name === 'PasskeyNotUsable') return e;
-      return new Error('No passkey was made. Try again, or choose Not now.');
+      return new Error('Passkey not created');
     },
     // Also while the device is waited for: a browser that never answers must
     // hold nobody up. One that is made after all still counts.

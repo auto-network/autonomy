@@ -46,10 +46,11 @@ class DocumentService:
                  suggest: Callable[..., dict], keep: Callable[..., dict], undo: Callable[..., dict], me: Callable[[str], str],
                  ended: Callable[[str], bool] = lambda ref: False, starting: Callable[[str], bool] = lambda ref: False,
                  fresh: Callable[[str], bool] = lambda ref: False, aloud: Callable[[], bool] = lambda: False,
-                 reviewed: Callable[[str, dict], str] = lambda org, document: "") -> None:
+                 reviewed: Callable[[str, dict], str] = lambda org, document: "",
+                 design: Callable[[str, str], dict | None] = lambda org, path: None) -> None:
         self.messages, self.writers, self.read, self.suggest, self.keep_wording = messages, writers, read, suggest, keep
         self.me, self.ended, self.starting, self.fresh, self.undo_wording = me, ended, starting, fresh, undo
-        self.aloud = aloud
+        self.aloud, self.design = aloud, design
         #: Whether the document was reviewed; an unread one is read from now on (document_review.py).
         self.reviewed = reviewed
         #: Sessions that answer because of their card and haven't been told yet what their operator sees.
@@ -164,7 +165,8 @@ class DocumentService:
         document = self.read(org, note)
         if document is None or document["org"] == org:
             return None
-        return {**{k: v for k, v in document.items() if k != "source"}, "suggestions": [], "writer": None, "said": [], "theirs": True}
+        return {**{k: v for k, v in document.items() if k != "source"}, "blocks": self._shown(document["org"], document["blocks"]),
+                "suggestions": [], "writer": None, "said": [], "theirs": True}
 
     def view(self, org: str, note: str, label_of: Callable[[str], str]) -> dict | None:
         """The document, who answers for it, what was said about it, and the
@@ -188,11 +190,19 @@ class DocumentService:
                            "at": at[0] if at else None, "end": at[1] if at else None,
                            "before_spans": note_passages.shown(place["source"]), "after_spans": note_passages.shown(after)})
         ref = self.writer(org, document["note"])
-        return {**{k: v for k, v in document.items() if k != "source"},
+        return {**{k: v for k, v in document.items() if k != "source"}, "blocks": self._shown(org, document["blocks"]),
                 "review": self.reviewed(org, document),
                 "suggestions": [s for s in document["suggestions"] if not self._covered(s, talked)] + talked,
                 "writer": {"ref": ref, "label": label_of(ref), "ended": self.ended(ref),
                            **({"starting": True} if self.starting(ref) else {}), **({"fresh": True} if self.fresh(ref) else {})} if ref else None, "said": said[-SHOWN:]}
+
+    def _shown(self, org: str, blocks: list[dict]) -> list[dict]:
+        """What a note of *org* shows. A picture is asked of that organization's
+        own store alone. A design is as the dashboard that holds it knows it;
+        one it can't find stays the link it was."""
+        return [{**b, "images": [{**p, "src": f"{p['src']}?org={org}"} for p in b["images"]]} if b.get("images")
+                else {**b, "design": {**b["design"], **(self.design(org, b["design"]["path"]) or {})}} if b.get("design") else b
+                for b in blocks]
 
     @staticmethod
     def _covered(proposal: dict, others: list[dict]) -> bool:

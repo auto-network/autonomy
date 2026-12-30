@@ -30,7 +30,7 @@ const server = http.createServer((q, r) => { const addressed = q.url === '/new-w
     // the set-up was left half-way
     for (const [w, h] of [[402, 874], [320, 568], [1280, 860]]) {
       const go = async k => { await t.go(url + k, w, h); await t.wait(400); return all(); }, at_ = ', ' + w, way = () => t.js(`(b=>b?[b.textContent,b.getAttribute('href'),b.target,b.offsetHeight>=48].join('|'):'')([...document.querySelectorAll('a.opt')].find(b=>b.offsetHeight))`), counts = () => t.js('SUMMARY_COUNTS().setup');
-      out['left half-way: it says so, with what is missing and one way on' + at_] = await go('left') === 'A Acorn Aa Your set-up isn’t finished No assistant is connected yet, so no session can start. Go on' && await way() === 'Go on|/welcome?return=summary|_top|true' && await counts() === true;
+      out['left half-way: it says so, with what is missing and one way on' + at_] = await go('left') === 'A Acorn Aa Setup incomplete No assistant is connected yet, so no session can start. Go on' && await way() === 'Go on|/welcome?return=summary|_top|true' && await counts() === true;
       if (process.env.PICTURES) await t.shot('/workspace/output/onboarding/left-' + w + '.png');
       out['finished, and no assistant' + at_] = await go('nobody') === 'A Acorn Aa No assistant is connected yet A session can’t start without one. Connect an assistant' && await way() === 'Connect an assistant|/welcome?assistant=1|_top|true' && await counts() === false;
       out['nothing over the edge' + at_] = await t.js('document.documentElement.scrollWidth<=innerWidth');
@@ -38,13 +38,13 @@ const server = http.createServer((q, r) => { const addressed = q.url === '/new-w
     // let in while they weren't looking; and a session that runs in another space of theirs
     for (const [w, h] of [[402, 874], [1280, 860]]) {
       const go = async k => { await t.go(url + k, w, h); await t.wait(400); return all(); }, at_ = ', ' + w, FIN = `[...document.querySelectorAll('button')].find(b=>/^Finish(ing| joining)$/.test(b.textContent)&&b.offsetHeight)`;
-      out['let in, one step left: that comes first' + at_] = await go('joining') === 'A Acorn Aa You’re in. One step is left. Your password or passkey once, then everything of Acorn arrives here. Finish joining';
+      out['let in, one step left: that comes first' + at_] = await go('joining') === 'A Acorn Aa Joined. One step left. Your password or passkey once, then everything of Acorn arrives here. Finish joining';
       if (process.env.PICTURES) await t.shot('/workspace/output/onboarding/joining-' + w + '.png');
       await t.js(`window.AutonomyProfileSheet={finishJoining:n=>(window.asked=(window.asked||[]).concat(n),new Promise((ok,no)=>{window.ok=ok;window.no=no}))};0`); await t.js(`${FIN}.click()`); await t.wait(150);
       out['one tap asks for the one unlock, once' + at_] = await t.js(`(${FIN}.click(),asked.join())`) === 'Acorn' && await t.js(`${FIN}.textContent`) === 'Finishing';
       await t.js(`ok(false)`); await t.wait(300); out['closed without it: it still stands' + at_] = await t.js(`${FIN}.textContent`) === 'Finish joining' && !await t.js(`${FIN}.disabled`);
       await t.js(`${FIN}.click()`); await t.wait(100); await t.js(`no(new Error('[object Object]'))`); await t.wait(300); out['it didn’t work: said in words' + at_] = /That didn’t work\. Please try it again\./.test(await t.js(`document.querySelector('.toast').textContent`)) && await t.js(`${FIN}.textContent`) === 'Finish joining';
-      await t.js(`${FIN}.click()`); await t.wait(100); await t.js(`ok(true)`); await t.wait(600); out['done: it is gone at once' + at_] = !/One step is left/.test(await all());
+      await t.js(`${FIN}.click()`); await t.wait(100); await t.js(`ok(true)`); await t.wait(600); out['done: it is gone at once' + at_] = !/One step left/.test(await all());
       const work = await go('joinedwork'); out['with something there already it is one line above' + at_] = /You’re in Acorn\. One step is left: ?Finish joining/.test(work) && /Open the gate\?/.test(work);
       out['a session runs elsewhere: it says where' + at_] = (await go('elsewhere'), / No sessions here yet Your session is in Personal\.$/.test(await all()));
       await t.js(`[...document.querySelectorAll('.rest_')].find(b=>b.offsetHeight&&/Personal/.test(b.textContent)).click()`); await t.wait(900); out['and a tap goes there' + at_] = await t.js(`SUMMARY_VIEW.state().selected.org`) === 'personal' && !/No sessions/.test(await all());

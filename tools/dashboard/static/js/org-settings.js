@@ -464,14 +464,14 @@
                         : missing + ' things to install on this machine'));
         wrap.appendChild(el('p', 'orgset-frame',
           'Checked on ' + (report.asked_in || 'this process')
-          + '. Fixing one clears it everywhere it is needed.'));
+          + '.'));
       }
       things.forEach(function (t) { wrap.appendChild(thingNode(t)); });
     } else if (!arriving) {     // before that, more may come that needs something
       wrap.appendChild(el('h3', 'orgset-things-head', 'Nothing to install'));
       wrap.appendChild(el('p', 'orgset-frame',
         'Checked on ' + (report.asked_in || 'this process')
-        + '. Everything these workspaces declare is present here.'));
+        + '. All requirements are installed.'));
     }
 
     var ready = spaces.filter(function (w) { return w.ready; }).length;

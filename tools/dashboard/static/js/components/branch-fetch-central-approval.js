@@ -88,7 +88,7 @@ export async function openBranchFetchCentralApproval(item, {onResolved = () => {
         copy: 'The session can no longer read code from your other machines.',
         fact: {name: review.repo || '?', byline: 'No access'}}
       : {working: 'Approving…', success: 'Permission given',
-        copy: 'It ends when the session does. To take it back sooner, open it again in Central.',
+        copy: 'Access ends with the session. Revoke it earlier in Central.',
         fact: {name: review.repo || '?', byline: 'Read only'}},
     onClose,
   });

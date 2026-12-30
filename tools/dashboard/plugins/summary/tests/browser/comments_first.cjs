@@ -40,7 +40,7 @@ require('./closed_world.cjs').play('comments first', async w => {
   const gone = () => t.js(`location.pathname`), note = () => text('.say .signed_:not([hidden])');
   await clean(); written = {where: 'The desk is ready.', at, now: [], next: [], done: [], waiting: []}; await open(); await t.wait(500); out['signed in: no word about it'] = await note() === '' && !await t.js(`window.SUMMARY_SIGNED_OUT||SUMMARY_WAITING()`);
   w.mode = 'signed out'; await type('Oil the lathe.'); await t.wait(1500); const said = await note(), words = await box();
-  out['signed out: said at the box, with the way in, and the words are there'] = said === 'You\u2019re signed out. Your words are kept. Sign in' && words === 'Oil the lathe.' && await seen('.say .signed_ button') && await seen('.say .ed');
+  out['signed out: said at the box, with the way in, and the words are there'] = said === 'You’re signed out. Your words are kept. Sign in' && words === 'Oil the lathe.' && await seen('.say .signed_ button') && await seen('.say .ed');
   out['and the header is told so, not that the server is away'] = await t.js(`!!SUMMARY_WAITING()&&SUMMARY_SIGNED_OUT===true`);
   out['they are not taken away to sign in'] = await gone() === '/'; await t.wait(2500); out['also later'] = await gone() === '/' && await note() === said && posts().length === 0;
   await t.js(`document.querySelector('.say .signed_ button').click()`); await t.wait(600); out['Sign in goes there'] = await gone() === '/unlock';

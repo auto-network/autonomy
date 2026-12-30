@@ -194,13 +194,13 @@
     var store = _voiceStore(), what = store && store.carried, all, core;
     if (!what) return null;
     all = _normalizeText(store.bufferText).trim();
-    var whole = !store.carriedEdited && (!what.prefix || all.indexOf(what.prefix) === 0);
+    var whole = !what.prefix || all.indexOf(what.prefix) === 0;
     _setCarried(store, null); store.deliverySessionId = store.boundSessionId;
     if (whole) core = _lead(what.prefix, what.kept);
     else {                                           // changed by hand meanwhile: they stand as they are, and the recorder begins after them
       store.setBufferText('', { update: 'lead' }); _resetVoiceCaptureEpoch('clear'); _lead('', what.kept); core = '';
     }
-    store.carriedEdited = false; store.sheetOpen = false;
+    store.sheetOpen = false;
     return { beside: what.beside || {}, prefix: whole ? what.prefix : all, words: core, kept: what.kept || '', bound: what.bound === true };
   }
 
@@ -209,7 +209,7 @@
     var store = _voiceStore(), what = store && store.carried, text;
     if (!what) return false;
     text = _normalizeText(store.bufferText).trim();
-    _setCarried(store, null); store.carriedEdited = false; store.deliverySessionId = store.boundSessionId;
+    _setCarried(store, null); store.deliverySessionId = store.boundSessionId;
     _tellBox(what, text);
     store.setMicMode('muted'); store.setBufferText('', { update: 'clear' }); _resetVoiceCaptureEpoch('clear');
     if (what.bound) store.endSession(); else if (what.kept) _giveWordsBack(what.kept);
@@ -220,7 +220,7 @@
   function _letGo(store) {
     var what = store.carried;
     if (!what) return;
-    _setCarried(store, null); store.carriedEdited = false;
+    _setCarried(store, null);
     _tellBox(what, '');
     if (what.kept) store.owed = { sessionId: store.boundSessionId, text: what.kept };
   }
@@ -274,7 +274,7 @@
     _unsent(function (all) { return all.concat(mail); });
     if (what.files) _tellBox(what, '', 'sent');       // the photos went along
     if (what.next) _draft(what.key, '', what.beside);
-    _setCarried(store, Object.assign({}, what, { prefix: '', files: undefined, next: undefined }, what.next || {})); store.carriedEdited = false;
+    _setCarried(store, Object.assign({}, what, { prefix: '', files: undefined, next: undefined }, what.next || {}));
     var there = _getSessionStore(to);
     if (there && there.outbox && there.outbox.source === 'voice' && there.outbox.state === 'capturing') there.outbox = null;
     _resetVoiceCaptureEpoch('send');
@@ -451,10 +451,14 @@
 
   function _publishBuffer(store, meta) {
     var detail = meta && typeof meta === 'object' ? meta : {};
+    // Changed by hand: the one place that tells the recorder, for every box there is.
+    if (detail.update === 'edit' && window.Autonomy && window.Autonomy.voiceCapture && typeof window.Autonomy.voiceCapture.edited === 'function') {
+      window.Autonomy.voiceCapture.edited(_normalizeText(store && store.bufferText));
+    }
     _bufferRevision += 1;
     if (['clear', 'send', 'end', 'voiceover'].indexOf(String(detail.update || '')) >= 0) _writeKeptWords('', '');
     if (store && store.carried) {
-      if (detail.update === 'edit') store.carriedEdited = true;
+      if (detail.update === 'edit') _setCarried(store, Object.assign({}, store.carried, { prefix: _normalizeText(store.bufferText).trim() }));
       if (detail.update === 'clear' && store.carried.prefix) _setCarried(store, Object.assign({}, store.carried, { prefix: '' }));
       if (store.carried.kept) _writeKeptWords(store.boundSessionId, store.carried.kept);
       _draft(store.carried.key, _normalizeText(store.bufferText), store.carried.beside);
@@ -577,7 +581,6 @@
     var resumeIntent = _readResumeIntent(), carried = _readCarried(resumeIntent);
     return {
       carried: carried,
-      carriedEdited: false,
       owed: null,
       boundSessionId: resumeIntent ? resumeIntent.sessionId : '',
       deliverySessionId: carried ? carried.to || resumeIntent.sessionId : resumeIntent ? resumeIntent.sessionId : '',
@@ -860,7 +863,7 @@
       endSession() {
         if (this.carried) {                          // its session ended, or voice was ended: the words wait in their box
           var what = this.carried;
-          _setCarried(this, null); this.carriedEdited = false;
+          _setCarried(this, null);
           _tellBox(what, _normalizeText(this.bufferText).trim());
         }
         this.boundSessionId = '';
@@ -1065,7 +1068,8 @@
             existing = null;
           }
           if (existing && !(existing.source === 'voice' && existing.state === 'capturing')) {
-            this.sheetError = 'Message still pending.';
+            // Not confirmed: the box says that itself, with the way to the session (voice-shell.js, unconfirmed).
+            this.sheetError = existing.state === 'unconfirmed' ? '' : 'Message still pending.';
             return false;
           }
           var baseOutbox = existing || {

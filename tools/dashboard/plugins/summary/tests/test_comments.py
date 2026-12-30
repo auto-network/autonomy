@@ -246,7 +246,7 @@ def test_the_fourth_at_once_goes_straight_to_the_named_one(c):
 def test_nobody_at_work_and_nobody_at_all(c):
     for p in c.people.values():
         p.update(active_at=c.t - 3600, state="idle")
-    assert c.svc.box(ORG) == {"looks": False, "at_work": 0, "one": {"ref": "front@alpha", "label": "Front"}, "now_names": [], "named": {"ref": "front@alpha", "label": "Front"}, "holder": {"ref": "front@alpha", "label": "Front"}}
+    assert c.svc.box(ORG) == {"looks": False, "at_work": 0, "busy": 0, "one": {"ref": "front@alpha", "label": "Front"}, "now_names": [], "named": {"ref": "front@alpha", "label": "Front"}, "holder": {"ref": "front@alpha", "label": "Front"}}
     c.write()
     assert c.to() == ["front"] and c.page()[0]["state"] == "handed"
     del c.people["front"]                                                               # the chosen one has ended: the one last active

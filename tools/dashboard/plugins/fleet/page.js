@@ -27,21 +27,25 @@ function fleetPage() {
         paused: 'Paused', away: 'Disconnected', failing: 'Failing',
         first: 'Not synced yet', synced: 'Synced', idle: '',
         link_off: 'Invite link off',
+        link_gone: 'Invitation withdrawn',
         degraded: 'Some tunnels down',
-        rearm: 'Re-arm failed',
-        launch_failing: 'Connector not starting',
+        rearm: 'Not connected',
+        launch_failing: 'Not connected',
       },
       note: {
-        locked: 'The serving connector for {scopes} has no key and this dashboard holds no cached credential. Unlock this dashboard to arm it.',
-        rearm: 'The serving connector for {scopes} keeps exiting because its key file was never written, although this dashboard holds the credential. Run the runtime re-arm or restart the dashboard; an unlock is not needed.',
-        launch_failing: 'The serving connector for {scopes} keeps exiting at launch with its key file present. Read its serve log.',
+        locked: 'The connection for {scopes} needs your password. Sign in on this computer.',
+        rearm: 'The connection for {scopes} didn\u2019t start. Restart this computer, then sign in on it.',
+        launch_failing: 'The connection for {scopes} didn\u2019t start. Restart this computer, then sign in on it.',
         tunnel: "Your other devices can't reach this dashboard from outside. Bringing the tunnel back needs your root key.",
         degraded: 'This dashboard still serves your fleet, but not every organization it is set up to serve.',
         first: 'This machine has joined your fleet but has not synchronized with this dashboard yet. Syncing starts automatically once it comes online.',
         link_off: 'This machine was approved, but its invitation link is not active — reactivate the link on this dashboard to finish setup and start syncing.',
+        link_gone: 'This machine was approved, but its invitation was withdrawn before it finished. Activate a new one here and install Autonomy on it with that code.',
         paused: 'This machine is running a different version of Autonomy. Synchronization will resume once the versions match.',
-        cert_expiring: 'The certificate this dashboard serves expires in {days} days. The monthly renewal did not replace it: run tools/dashboard/renew-tls-cert.sh on this machine and read data/cert-renew.log.',
-        cert_expired: 'The certificate this dashboard serves has expired. Run tools/dashboard/renew-tls-cert.sh on this machine and read data/cert-renew.log.',
+        cert_expiring: 'The certificate of this computer\u2019s dashboard runs out in {days} days. Restart this computer, then sign in on it: Autonomy makes a new one.',
+        cert_expiring_theirs: 'The certificate that was put on this computer for its dashboard runs out in {days} days. Put a new one there the same way.',
+        cert_expired: 'The certificate of this computer\u2019s dashboard has run out. Restart this computer, then sign in on it: Autonomy makes a new one.',
+        cert_expired_theirs: 'The certificate that was put on this computer for its dashboard has run out. Put a new one there the same way.',
         away: 'Not responding — it may be asleep or offline. Syncing resumes automatically when it comes back.',
         failing: 'Sync attempts are failing and will keep retrying. If this keeps happening, make sure both machines are up to date.',
       },
@@ -112,6 +116,8 @@ function fleetPage() {
         adapted.connectorArmed = local.connectorArmed;
         adapted.tunnelServing = local.tunnelServing;
         adapted.tunnelScopesDown = local.tunnelScopesDown || [];
+        adapted.scopeStates = local.scopeStates || [];
+        adapted.dashboardCredentialPresent = local.dashboardCredentialPresent;
         adapted.runningStale = local.runningStale === true;
         adapted.certStatus = local.certStatus || null;
         adapted.certValidUntil = local.certValidUntil;
@@ -154,7 +160,8 @@ function fleetPage() {
       // signed ('awaiting_signature'). Both mean the link is not serving joins,
       // so an approved-but-unsynced machine is blocked until the operator acts.
       return this.invitation.status === 'inactive'
-        || this.invitation.status === 'awaiting_signature';
+        || this.invitation.status === 'awaiting_signature'
+        || !!this.invitation.withdrawn;
     },
 
     // A connected machine syncs at least every ~10s; minutes of silence IS
@@ -343,17 +350,33 @@ function fleetPage() {
           const rotated = await delegateCeremony.rotateStorageDelegate(opened.seed, org.storage_delegate);
           if (rotated) delegates.push(rotated);
         }
+        // Its key in each organization, signed as out while the root is open.
+        const computer = await import('/static/js/ceremony/ended-computer.js');
+        const out = await computer.signEndedComputer(opened.seed, machine.machineId, window.fetch.bind(window));
         const kick = await import('/static/js/ceremony/fleet-kick.js');
+        // What it connects to the network with ends too. Never in the way of
+        // the removal: what is left over stands under "removed" below.
+        let ended = [];
+        try {
+          ended = await kick.signEndedConnections(opened, await this._fetchJson(
+            '/api/fleet/machines/' + encodeURIComponent(machine.machineId) + '/connections'));
+        } catch (error) {
+          if (window.console && console.warn) console.warn('connections not ended:', error);
+        }
         const signed = await kick.signFleetKick(opened, machine);
         await this._postJson('/api/fleet/machines/kick', {
           roster_entry: signed.roster_entry,
           delegates,
+          ended,
         });
+        await computer.storeEndedComputer(out, window.fetch.bind(window));
+        window.dispatchEvent(new CustomEvent('fleet:removed'));
         this.confirmRemove = null;
         await this.load({ quiet: true });
       } catch (error) {
+        if (window.console && console.error) console.error('computer not removed:', error);
         this.actionErrors = Object.assign({}, this.actionErrors, {
-          [machine.entryId]: (error && error.message) || String(error),
+          [machine.entryId]: machine.displayLabel + ' was not removed. Try again.',
         });
       } finally {
         if (opened && opened.seed) { opened.seed.fill(0); opened.seed = null; }
@@ -470,25 +493,18 @@ function fleetPage() {
       try {
         const targetUuid = this.invitation.targetUuid;
         if (!targetUuid) throw new Error('the invitation record is missing its target');
-        // Tear the published rendezvous route down (review, sign on confirm,
-        // revoke), and stop honouring the invitation locally either way.
-        const links = await import('/static/js/components/link-central-approval.js');
-        const revoked = await links.operateLinkDirectly({
-          op: 'revoke',
-          requester: 'Fleet invitation',
-          request: {
-            org: this.invitation.publishingOrg || 'personal',
-            target_uuid: targetUuid,
-            target_type: 'fleet:join',
-          },
-        });
-        await this._postJson('/api/fleet/invitations/deactivate', {
+        // It stops working here first, whatever comes of the rest. Then its
+        // link is revoked (review, sign on confirm); asked again, both again.
+        const {org, token} = await this._postJson('/api/fleet/invitations/deactivate', {
           target_uuid: targetUuid,
         });
         await this.load({ quiet: true });
-        if (!revoked) {
-          this.invitationError = 'The invitation no longer works on this machine, but its public route was not revoked.';
-        }
+        if (!token) throw new Error('The invitation no longer works. Its public link was not found.');
+        const links = await import('/static/js/components/link-central-approval.js');
+        await links.operateLinkDirectly({
+          op: 'revoke', requester: 'Fleet invitation', request: { org, token },
+        });
+        await this.load({ quiet: true });
       } catch (error) {
         this.invitationError = (error && error.message) || String(error);
       } finally {
@@ -594,7 +610,7 @@ function fleetPage() {
         // Per-scope supervisor facts (graph://1418ca10-588 section 4): an
         // UNARMED connector is "Needs unlock" ONLY when this dashboard holds
         // no cached credential either; with one present, unlocking cannot
-        // help and the honest word is "Re-arm failed" naming the scope.
+        // help, and a restart brings it back.
         const states = machine.scopeStates || [];
         const name = (s) => s.label || s.scope;
         const unarmed = states.filter((s) => s.state === 'unarmed').map(name);
@@ -629,7 +645,7 @@ function fleetPage() {
         // duplicate STRINGS block above (its words were unreachable), so this
         // read the false-reassuring 'Not synced yet' instead.
         const blocked = this.inviteInactive;
-        id = blocked ? 'link_off' : 'first';
+        id = !blocked ? 'first' : this.invitation.withdrawn ? 'link_gone' : 'link_off';
         tone = 'warn';
       } else if (machine.lastErrorCode === 'schema_mismatch') {
         id = 'paused'; tone = 'warn';
@@ -650,7 +666,7 @@ function fleetPage() {
       return {
         id, tone,
         word: this.STRINGS.word[id] || '',
-        note: (this.STRINGS.note[id] || '').replace('{scopes}', scopes.join(', ') || 'this dashboard')
+        note: ((/^cert_expir/.test(id) && !machine.dashboardCertificate.own && this.STRINGS.note[id + '_theirs']) || this.STRINGS.note[id] || '').replace('{scopes}', scopes.join(', ') || 'this dashboard')
           .replace('{days}', String(Math.max(0, Math.floor(((machine.dashboardCertificate || {}).daysRemaining) || 0)))),
       };
     },
@@ -879,6 +895,107 @@ function imagesRenewal() {
   };
 }
 if (window.Alpine) Alpine.data('imagesRenewal', imagesRenewal);
+
+// ── Removed computers: how far the network's part is ──────────────────────
+// (tools/dashboard/removed_computers.py). A removal that is through is said for
+// ten minutes; one that isn't, or that leaves something running, stays.
+function removedComputers() {
+  return {
+    rows: [], timer: null, busy: '', error: '', at: 0, now: 0,
+    init() {
+      this.load();
+      this.timer = setInterval(() => {
+        this.now = Date.now();
+        if (this.now - this.at >= 5000) this.load();
+      }, 1000);
+    },
+    destroy() { clearInterval(this.timer); },
+    async load() {
+      this.at = this.now = Date.now();
+      try {
+        const r = await fetch('/api/fleet/machines/removed', {credentials: 'same-origin', cache: 'no-store'});
+        if (r.ok) this.show((await r.json()).removed || []);
+      } catch (_) { /* the rest of the page says when the dashboard is away */ }
+    },
+    show(rows) {
+      this.rows = rows.filter((row) => row.state !== 'ended' || this.unfinished(row) || (row.organizations || []).length || Date.now() / 1000 - row.removed_at < 600);
+    },
+    names(slugs, org) { return (slugs || []).map((slug) => (org(slug) || {}).name || slug); },
+    title(row, org) {
+      const names = this.names(row.untold, org);
+      if (row.state === 'ended' && names.length) {
+        return (names.length === 1 ? names[0] : 'Organizations') + ' not told yet';
+      }
+      return {ended: 'Removed', retrying: 'Not disconnected yet', unsigned: 'Not disconnected yet',
+        connected: 'Still connected'}[row.state] || 'May still be connected';
+    },
+    line(row) {
+      if (row.state === 'ended') return 'Nobody who opens your address reaches ' + row.name + ' any more.';
+      if (row.state === 'unknown') {
+        return 'Somebody who opens your address may reach ' + row.name + ' until ' + this.day(row) +
+          '. Turn on your other computers to find out.';
+      }
+      if (row.state === 'connected') {
+        return 'Somebody who opens your address can still reach ' + row.name + ', until ' + this.day(row) +
+          ' at the latest. Turn on your other computers to check again.';
+      }
+      const still = 'Somebody who opens your address can still reach ' + row.name + '. ';
+      if (row.state === 'unsigned') return still + 'Disconnect it with your password.';
+      const left = Math.max(0, row.next_try - Math.floor((this.now - this.at) / 1000));
+      return still + 'Trying again ' + (left ? 'in ' + left + (left === 1 ? ' second.' : ' seconds.') : 'now.');
+    },
+    day(row) { return new Date(row.until * 1000).toLocaleDateString([], {day: 'numeric', month: 'long'}); },
+    // What the removal doesn't end at once, with its end. *org*: the page's
+    // orgIdentity, for the names.
+    remains(row, org) {
+      const names = this.names(row.untold, org), out = [];
+      if (row.state === 'ended' && !names.length) out.push('What is already on it stays on it.');
+      if (names.length) {
+        out.push('Until ' + this.day(row) + ' ' + row.name + ' still counts as yours in ' + names.join(', ') +
+          ': it can receive new notes, and start sessions where members have allowed that.');
+      }
+      if ((row.organizations || []).length) {
+        out.push('Until ' + this.day(row) + ', addresses of ' + this.names(row.organizations, org).join(', ') +
+          ' may still lead to ' + row.name + '.');
+      }
+      return out;
+    },
+    button(row, org) {
+      const names = this.names(row.untold, org);
+      if (row.state !== 'ended') return 'Disconnect';
+      return 'Tell ' + (names.length === 1 ? names[0] : 'the organizations');
+    },
+    unfinished(row) { return row.state === 'unsigned' || !!(row.untold || []).length; },
+    async disconnect(row) {
+      if (this.busy) return;
+      this.busy = row.machine_id;
+      this.error = '';
+      let opened = null;
+      try {
+        const url = '/api/fleet/machines/' + encodeURIComponent(row.machine_id) + '/connections';
+        const { openRoot } = await import('/static/js/ceremony/open-root.js');
+        opened = await openRoot({title: 'Disconnect ' + row.name, detail: row.name + ' was removed from your computers.'});
+        if (!opened) return;
+        const kick = await import('/static/js/ceremony/fleet-kick.js');
+        const computer = await import('/static/js/ceremony/ended-computer.js');
+        const out = await computer.signEndedComputer(opened.seed, row.machine_id, window.fetch.bind(window));
+        const what = await (await fetch(url, {credentials: 'same-origin', cache: 'no-store'})).json();
+        const r = await fetch(url, {method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ended: await kick.signEndedConnections(opened, what)})});
+        await computer.storeEndedComputer(out, window.fetch.bind(window));
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+        await this.load();
+      } catch (error) {
+        this.error = (error && error.message) || String(error);
+      } finally {
+        if (opened && opened.seed) { opened.seed.fill(0); opened.seed = null; }
+        this.busy = '';
+      }
+    },
+  };
+}
+if (window.Alpine) Alpine.data('removedComputers', removedComputers);
 
 // ── Remote access (bead auto-fnj20, design 58b3dd5b) ──────────────────────
 //
@@ -1142,16 +1259,28 @@ function remoteAccessControl(machine) {
     },
     async _proposeName(whose) {
       const said = await this._name('for=' + encodeURIComponent(whose));
-      if (said.domains && said.domains.length) { this.endings = said.domains; if (said.domains.indexOf(this.ending) < 0) this.ending = said.domains[0]; }
+      if (said.domains && said.domains.length) { this.endings = said.domains; if (said.mine || said.domains.indexOf(this.ending) < 0) this.ending = said.domains[0]; }
       this.ownName = said.mine || '';
       if (said.mine || !this.domainName) this.domainName = said.mine || said.suggested || '';
     },
     // Whether it can be had, asked before the connection for what is wrong
     // with the name itself and after it for whether it is free.
     async _nameFits(connected) {
+      if (connected) {
+        // What the network gives is known only now; another ending than the
+        // one they saw is never taken in silence.
+        const shown = this.ending;
+        const now = await this._name('for=');
+        if (now.state === 'ready' && now.mine) { this.domainName = this.ownName = now.mine; this.endings = now.domains; this.ending = now.domains[0]; }
+        else if (now.state === 'ready' && now.domains && now.domains.indexOf(shown) < 0) {
+          this.endings = now.domains; this.ending = now.domains[0];
+          this.choiceError = 'That ending can\u2019t be had here. Choose another.';
+          return false;
+        }
+      }
       const name = this.domainName.trim().toLowerCase();
-      if (!name) { this.choiceError = 'Choose a domain first.'; return false; }
-      const query = 'name=' + encodeURIComponent(name) + (this.ending !== this.endings[0] ? '&domain=' + encodeURIComponent(this.ending) : '');
+      if (!name) { this.choiceError = 'Choose an account name first.'; return false; }
+      const query = 'name=' + encodeURIComponent(name) + '&domain=' + encodeURIComponent(this.ending);
       let said = await this._name(query);
       for (const wait of connected ? this.nameAgainMs : []) {
         if (said.state && said.state !== 'unknown' && said.state !== 'not_asked') break;
@@ -1160,13 +1289,13 @@ function remoteAccessControl(machine) {
       }
       if (said.state === 'free' || said.state === 'yours') return true;
       if (said.state === 'taken' || said.state === 'refused') {
-        this.choiceError = said.state === 'taken' ? 'That domain is taken. Try another.' : {
-          short: 'Your domain needs at least six characters.',
-          letters: 'Use small letters, digits and dashes for your domain.',
-          looks_alike: 'That is too close to a domain that is taken.',
+        this.choiceError = said.state === 'taken' ? 'That account name is taken. Try another.' : {
+          short: 'Your account name needs at least six characters.',
+          letters: 'Use small letters, digits and dashes for your account name.',
+          looks_alike: 'That is too close to an account name that is taken.',
           reserved: 'That name is kept for Autonomy.',
           have_one: said.mine ? 'You have ' + said.mine + ' already; one name each.' : 'You have a name already; one name each.',
-        }[said.reason] || 'That domain can\u2019t be had.';
+        }[said.reason] || 'That account name can\u2019t be had.';
         return false;
       }
       if (connected) this.choiceError = 'Can\u2019t check names right now. Try again.';
@@ -1180,13 +1309,13 @@ function remoteAccessControl(machine) {
         origin_invalid: this.draft === 'tailscale' ? 'A Tailnet address ends in .ts.net.' : 'Open Autonomy on this computer to choose this.',
         origin_not_this_node: 'That isn\u2019t this computer\u2019s Tailnet name.',
         through_gateway: 'Open Autonomy on this computer to change this.',
-        name_taken: 'Somebody took that domain a moment ago. Try another.',
-        name_refused: 'That domain can\u2019t be had.',
+        name_taken: 'Somebody took that account name a moment ago. Try another.',
+        name_refused: 'That account name can\u2019t be had.',
         name_have_one: 'You have a name already; one name each.',
-        name_needed: 'Choose a domain first.',
+        name_needed: 'Choose an account name first.',
         name_unavailable: 'Can\u2019t check names right now. Try again.',
       }[error && error.code] || (error && error.detail) || (error && error.code
-        ? 'That didn\u2019t work. Try again.' : 'This dashboard didn\u2019t answer just now. Try again in a moment.');
+        ? 'That didn\u2019t work. Try again.' : 'Dashboard not responding. Try again.');
     },
     async _machineFits() {
       const name = this.machineName.trim().toLowerCase();
@@ -1216,7 +1345,7 @@ function remoteAccessControl(machine) {
           if (naming) {
             if (!(await this._nameFits(true))) return;
             body.name = this.domainName.trim().toLowerCase();
-            if (this.ending !== this.endings[0]) body.domain = this.ending;
+            body.domain = this.ending;
           }
         }
         await this._call('POST', '/api/network/remote-access/publish', body);

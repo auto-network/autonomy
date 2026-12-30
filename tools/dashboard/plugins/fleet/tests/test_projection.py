@@ -626,6 +626,18 @@ def test_a_running_operation_is_publishing_and_a_failed_one_says_why():
     assert value["error"] == "the registry refused the link"
 
 
+def test_a_page_that_was_left_before_approving_leaves_nothing_under_way():
+    from tools.dashboard.plugins.fleet.entrypoints.projection import _invitation_publication
+
+    assert _invitation_publication([("op-one", _journal_entry("prepared"))]) is None
+    done = _journal_entry("done", prepared_at=(NOW - 60_000) / 1000,
+                          execution={"ok": True, "url": "https://x/l/" + "46" * 16, "token": "46" * 16})
+    earlier = _invitation_publication([("op-zero", done), ("op-one", _journal_entry("prepared"))])
+    assert earlier["id"] == "op-zero", "what was published before still stands"
+    asked = _invitation_publication([("op-two", _journal_entry("prepared", initiator="approval"))])
+    assert asked["result"] is None, "what a session asked for still waits for its approval"
+
+
 def test_only_the_newest_fleet_join_publish_counts():
     from tools.dashboard.plugins.fleet.entrypoints.projection import _invitation_publication
 

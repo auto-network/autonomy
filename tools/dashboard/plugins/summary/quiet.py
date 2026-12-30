@@ -108,6 +108,16 @@ def lately(over: dict | None, projects: dict[str, dict], ago: Callable[[str], fl
     return sorted(out, key=lambda x: x["at"], reverse=True)[:LATELY]
 
 
+def preparing_words(images: dict | None) -> str:
+    """The set-up's words: on a new computer the sessions are prepared first; "" when they are. How
+    long that takes is not said: nothing here knows how far it is."""
+    if not images or images.get("state") not in ("building", "failed"):
+        return ""
+    if images["state"] == "failed":
+        return str(images.get("reason") or "Couldn't prepare sessions.") + " Retrying\u2026"
+    return "Preparing sessions\u2026"
+
+
 def why_not_prepared(images: dict | None, now: float) -> str:
     """On a new computer the sessions are prepared first, for about ten minutes; "" when they are."""
     if not images or images.get("state") not in ("building", "failed"):

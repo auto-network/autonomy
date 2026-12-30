@@ -75,7 +75,7 @@
           <template x-if="!unavailable && needsItems().length===0">
             <div class="px-5 py-12 text-center">
               <p class="text-sm font-semibold text-gray-200">Nothing needs you</p>
-              <p class="mt-1 text-xs leading-5 text-gray-500">Registered applications will add their own attention items here.</p>
+              <p class="mt-1 text-xs leading-5 text-gray-500">No items</p>
             </div>
           </template>
           <template x-for="item in needsItems().slice(0,4)" :key="item.id">

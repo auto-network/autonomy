@@ -10,7 +10,7 @@
   function choices(name) {
     return [
       [false, 'Sandboxed', 'Your sessions run in ' + name + '\u2019s workspaces, separate from the rest of your computer.'],
-      [true, 'Full trust', name + '\u2019s admins can define workspaces with full access to your computer, including Docker in Docker and your keys.'],
+      [true, 'Full trust', name + '\u2019s members can define workspaces with full access to your computer, including Docker in Docker and your keys.'],
     ];
   }
 

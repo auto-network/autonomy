@@ -300,7 +300,7 @@ def test_waiting_to_be_let_in_has_a_way_on_during_set_up(test_client, monkeypatc
     html = test_client.get("/pages/network-join").text
     assert f'data-testid="network-join" data-setup="{setup}"' in html
     assert ('data-testid="waiting-continue-setup"' in html) is (setup == "open")
-    assert "Once they say yes, open the invitation link again to finish." in html
+    assert "If you leave this page, open the invitation link again." in html
     css = (Path(__file__).resolve().parents[1] / "static" / "css" / "onboarding.css").read_text(encoding="utf-8")
     assert 'body:has([data-testid="network-join"][data-setup="open"]) header[data-app-chrome]' in css
 
@@ -337,7 +337,7 @@ def test_the_workspace_access_choice_is_kept_before_the_request_and_read_back():
     assert "Workspace access" in org_step
     for words in ("Sandboxed", "Full trust", "Run sessions in", "Share notes with", "Use skills the members publish",
                   "separate from the rest of your computer.",
-                  "admins can define workspaces with full access to your computer, including Docker in Docker and your keys."):
+                  "members can define workspaces with full access to your computer, including Docker in Docker and your keys."):
         assert words in org_step, words
     assert "/api/network/join/workspace-access?invite_ref=" in PAGE_JS
     assert 'method: "PUT"' in PAGE_JS

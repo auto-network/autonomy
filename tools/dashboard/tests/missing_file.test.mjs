@@ -39,7 +39,7 @@ test('a picture on its way has its name, its size and that it comes by itself', 
     '/api/attachment/aa': [404, { error: 'attachment not found', waiting: waiting('battery.png', 310000) }],
   });
   assert.equal(note.querySelector('img'), null);
-  assert.deepEqual(placed(note), [['The battery', '303 KB · not on this computer yet. It comes by itself.']]);
+  assert.deepEqual(placed(note), [['The battery', '303 KB · not on this computer yet. Downloading…']]);
 });
 
 test('a large file says what it waits for', async t => {
@@ -47,7 +47,7 @@ test('a large file says what it waits for', async t => {
     '/api/resolve/dddd5555-666': [404, { error: 'not found', waiting: waiting('film.mp4', 20 * 1024 * 1024, true) }],
   });
   assert.deepEqual(placed(note), [['film.mp4',
-    '20 MB · not on this computer yet. It’s large, so it comes once the two computers can reach each other directly.']]);
+    '20 MB · not on this computer yet. Large file. Waiting for a direct connection.']]);
 });
 
 test('of a picture nobody knows it promises nothing', async t => {

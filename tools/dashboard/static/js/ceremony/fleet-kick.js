@@ -116,4 +116,48 @@ export async function signFleetKick(openedRoot, target, { issuedAt } = {}) {
   }
 }
 
+const CERT_DOMAIN = 'autonomy.idkit.cert.v1\n';
+const REVOCATION_DOMAIN = 'autonomy.idkit.revocation.v1\n';
+// Longer than any certificate made later at the removed machine could run.
+const ENDED_FOR_SECONDS = 10 * 365 * 24 * 60 * 60;
+
+/**
+ * End the keys a removed machine connects to the network with.
+ *
+ * For each key one revocation, and the proof the registry asks for: a
+ * certificate over the same key that opens nothing (scope tunnel:ended). Both
+ * signed by the personal root, mirroring tools.network.idkit byte-for-byte.
+ * Runs BEFORE signFleetKick, which zeroes the seed; this leaves it alone.
+ *
+ * @param {{seed:Uint8Array, signingKey?:CryptoKey, rootPub:string}} openedRoot
+ * @param {{org:string, keys:string[]}} connections what
+ *   /api/fleet/machines/<id>/connections named
+ * @returns {Promise<Array<{record:string, cert:string}>>}
+ */
+export async function signEndedConnections(openedRoot, { org, keys }, { now } = {}) {
+  const root = requireHex64(openedRoot?.rootPub, 'rootPub');
+  if (!keys?.length) return [];
+  const signingKey = openedRoot.signingKey || await importEd25519RootSigningKey(openedRoot.seed);
+  const at = now === undefined ? Math.floor(Date.now() / 1000) : requireSafeInt(now, 'now');
+  const signed = async (domain, payload) => canonicalJson({
+    ...payload, sig: await signHex(signingKey, domainBytes(domain, canonicalJson(payload))),
+  });
+  const ended = [];
+  for (const key of keys) {
+    const child = requireHex64(key, 'key');
+    ended.push({
+      cert: await signed(CERT_DOMAIN, {
+        v: 1, child_pub: child, scope: ['tunnel:ended'], org,
+        subject: { kind: 'persona', id: root },
+        not_before: at - 60, not_after: at + ENDED_FOR_SECONDS,
+      }),
+      record: await signed(REVOCATION_DOMAIN, {
+        v: 1, revoked_key_id: child, org, revoked_at: at,
+        expires_at: at + ENDED_FOR_SECONDS, issuer_pub: root,
+      }),
+    });
+  }
+  return ended;
+}
+
 export default signFleetKick;

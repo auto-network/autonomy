@@ -297,10 +297,11 @@ function _clearOutboxTimer(sessionId) {
   }
 }
 
-window.markOutboxUnconfirmed = function(sessionId, localId) {
+// refused: the server didn't take it, or couldn't be reached. Without it nothing has come back yet, and it may well have arrived.
+window.markOutboxUnconfirmed = function(sessionId, localId, refused) {
   var s = _outboxStore(sessionId);
   if (s && s.outbox && s.outbox.localId === localId && s.outbox.state === 'sending') {
-    s.outbox = Object.assign({}, s.outbox, { state: 'unconfirmed' });
+    s.outbox = Object.assign({}, s.outbox, { state: 'unconfirmed', refused: refused === true });
     window.saveOutbox(sessionId, s.outbox);
   }
 };
@@ -418,7 +419,7 @@ window.sendCurrentOutbox = async function(sessionId, options) {
 
   if (_outboxInFlight[sessionId] === o.localId) delete _outboxInFlight[sessionId];
   if (!ok) {
-    window.markOutboxUnconfirmed(sessionId, o.localId);
+    window.markOutboxUnconfirmed(sessionId, o.localId, true);
     return false;
   }
   window.armOutboxTimeout(sessionId, o.localId);
@@ -450,7 +451,7 @@ window.stageOutboxSend = function(sessionId, outbox, options) {
 window.resendOutbox = function(sessionId, options) {
   var s = _outboxStore(sessionId);
   if (!s || !s.outbox || s.outbox.state !== 'unconfirmed') return Promise.resolve(false);
-  s.outbox = Object.assign({}, s.outbox, { state: 'sending', delivery: 'queued' });
+  s.outbox = Object.assign({}, s.outbox, { state: 'sending', delivery: 'queued', refused: false });
   window.saveOutbox(sessionId, s.outbox);
   return window.sendCurrentOutbox(sessionId, Object.assign({}, options || {}, { force: true }));
 };

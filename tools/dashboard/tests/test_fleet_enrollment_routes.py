@@ -473,15 +473,78 @@ def test_deactivate_invitation_stops_new_requests_locally(operator_api):
         json={"target_uuid": TARGET_UUID},
     )
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True}
+    assert response.json() == {"ok": True, "org": "personal", "token": None}, "no link of it stands"
     assert store.current_invitation(now_ms=NOW_MS) is None
 
-    # Idempotence is refused loudly: a second deactivation names the miss.
-    repeat = client.post(
-        "/api/fleet/invitations/deactivate",
-        json={"target_uuid": TARGET_UUID},
-    )
-    assert repeat.status_code == 404
+    # Asked again it answers the same, so a revoke that failed can be tried
+    # again; one that nobody knows is still named as a miss.
+    ask = lambda target: client.post(  # noqa: E731
+        "/api/fleet/invitations/deactivate", json={"target_uuid": target})
+    assert ask(TARGET_UUID).json() == response.json()
+    assert ask("99999999-9999-4999-8999-999999999999").status_code == 404
+
+
+def _publish(token=TOKEN, target=TARGET_UUID):
+    """The rows a published invitation leaves, in the real store."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas import network_identity as ni
+
+    settings_ops.add_setting(ni.NETWORK_LINK_GRANT_SET_ID, ni.NETWORK_LINK_GRANT_REVISION, token, {
+        "token": token, "url": f"https://relay.auto.network/l/{token}", "target_uuid": target,
+        "target_type": "fleet:join", "meta": {"ttl": 604800, "label": "Fleet machine invitation"},
+        "subject": {"kind": "operator", "id": "op-1"}, "issued_at": "2026-12-29T10:00:00Z"}, org="personal")
+
+
+def test_a_withdrawn_invitation_is_over_here_and_its_link_is_one_the_revoke_takes(operator_api, monkeypatch):
+    """The page's whole way against the server's own code: what the first
+    answer names is what the revoke accepts, and once that is done the card
+    offers a new invitation, not the old one again."""
+    from tools.dashboard import link_approvals, link_operations
+    from tools.dashboard.plugins.fleet.entrypoints import projection
+
+    client, _root, invite, store = operator_api
+    _register(client, invite)
+    _publish()
+    view = lambda: projection.project(projection._load_inputs(now_ms=NOW_MS))["invitation"]  # noqa: E731
+    monkeypatch.setattr(projection, "FleetEnrollmentStore", lambda: store)
+    monkeypatch.setattr(link_operations.Journal, "entries", staticmethod(lambda: [("op-one", {
+        "state": "done", "op": "publish", "initiator": "operator", "prepared_at": NOW_MS / 1000 - 5,
+        "request": {"org": "personal", "target_uuid": TARGET_UUID, "target_type": "fleet:join", "meta": {"ttl": 604800}},
+        "execution": {"ok": True, "url": invite.rendezvous, "token": TOKEN}})]))
+    assert view()["status"] == "active"
+
+    said = client.post("/api/fleet/invitations/deactivate", json={"target_uuid": TARGET_UUID}).json()
+    assert said == {"ok": True, "org": "personal", "token": TOKEN}
+    ask = {"v": 1, "op": "fleet.request", "request": fleet_enroll.build_request(
+        invite=invite, machine_id="9a" * 32).to_dict()}
+    with pytest.raises(fleet_enrollment_service.FleetInviteUnavailable) as refused:
+        fleet_enrollment_service.handle_request(
+            {"target_type": "fleet:join", "target_uuid": TARGET_UUID}, ask, channel_state={}, store=store, now_ms=NOW_MS)
+    assert refused.value.reason == "invite_inactive"
+    left = view()       # its link still stands: that is said, and can be tried again
+    assert left["status"] == "inactive" and left["linkStands"] is True
+
+    monkeypatch.setattr(link_operations, "_binding_or_refuse", lambda org: {
+        "org_uuid": "u", "root_pub": "r", "registry_url": "https://auto.network"})
+    monkeypatch.setattr(link_approvals, "_approval_identities", lambda org: {"acting_identity": {}, "actor_identity": {}})
+    planned = link_operations.plan("revoke", {"org": said["org"], "token": said["token"]})
+    assert planned["staged"]["path"] == f"/v1/links/{TOKEN}" and planned["review"]["target_type"] == "fleet:join"
+    link_approvals._drop_cached_grant(TOKEN, "personal")
+    over = view()
+    assert over["status"] == "none" and over["withdrawn"] is True, "a new one is made; the old link is gone"
+    assert client.post("/api/fleet/invitations/deactivate", json={"target_uuid": TARGET_UUID}).json()["token"] is None
+
+
+def test_a_computer_that_waited_is_told_that_the_invitation_was_withdrawn(operator_api):
+    client, _root, invite, store = operator_api
+    _register(client, invite)
+    grant, request = {"target_type": "fleet:join", "target_uuid": TARGET_UUID}, fleet_enroll.build_request(invite=invite, machine_id="9a" * 32)
+    opened = fleet_enrollment_service.handle_request(
+        grant, {"v": 1, "op": "fleet.request", "request": request.to_dict()}, channel_state={}, store=store, now_ms=NOW_MS)
+    client.post("/api/fleet/invitations/deactivate", json={"target_uuid": TARGET_UUID})
+    assert fleet_enrollment_service.handle_request(
+        grant, {"v": 1, "op": "fleet.resume", "request_id": opened["request_id"], "resume_token": opened["resume_token"]},
+        channel_state={}, store=store, now_ms=NOW_MS) == {"v": 1, "status": "unavailable", "reason": "invite_inactive"}
 
 
 def test_deactivate_invitation_requires_exact_body(operator_api):
@@ -537,3 +600,186 @@ def test_the_install_codes_state_and_choice_stand_behind_the_first_set_ups_gate(
     for path in ("set-aside", "local-resume"):
         answer = client.post("/api/fleet/enrollment/" + path)
         assert answer.status_code == 401 and set(answer.json()) == {"error", "unlock"}
+
+
+# ── a second install code on a computer whose first one led nowhere ──
+
+
+@pytest.fixture
+def joining(operator_api, tmp_path, monkeypatch):
+    """A computer that is joining, with its real store of requests. Each
+    ``store()`` opens the file anew, as after a restart."""
+    from tools.network import fleet_enrollment_client, fleet_tunnel_server
+
+    client, root, _invite, _origin = operator_api
+    path = tmp_path / "joining-machine.db"
+    open_store = lambda: FleetJoinStateStore(path)  # noqa: E731
+    monkeypatch.setattr(fleet_enrollment_routes, "FleetJoinStateStore", open_store)
+    monkeypatch.setattr(fleet_enrollment_client, "FleetJoinStateStore", open_store)
+    monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: root.public_hex)
+    monkeypatch.setattr(fleet_enrollment_routes, "_activate_runtime", lambda _runtime: None)
+
+    def ask(n, at):
+        """The request a code leaves here: its *n*th invitation, at time *at*."""
+        invite = fleet_invite.mint(root, rendezvous=f"https://relay.auto.network/l/{TOKEN}",
+                                   invite_id=f"{n:02x}" * 32, expires_at=NOW_MS + 60_000)
+        request = fleet_enroll.build_request(invite=invite, machine_id=f"{0x90 + n:02x}" * 32)
+        recovery = EnrollmentRecovery(
+            invite=invite, request=request, request_id=fleet_enroll.request_id(request),
+            resume_token="ac" * 32, verification_code=fleet_enroll.verification_code(request))
+        open_store().save(recovery, now_ms=at)
+        return recovery
+
+    def deliver(recovery, at):
+        """The other computer's yes, signed and stored as it arrives."""
+        machine_id = fleet_enroll.assigned_machine_id(recovery.request)
+        key = fleet_enroll.derive_machine_key(bytes.fromhex(root.private_hex), machine_id)
+        entry = fleet_roster.enroll(root, machine_id=machine_id, machine_pub=key.public_hex)
+        other = fleet_enroll.derive_machine_key(bytes.fromhex(root.private_hex), "8f" * 32)
+        draft = fleet_enroll.approval_draft(
+            recovery.request, invite=recovery.invite, channel_binding=recovery.channel_binding, roster_entry=entry)
+        approval = fleet_enroll.EnrollmentApproval(**{**draft.__dict__, "signature": root.sign_hex(draft.signing_input())})
+        delivery = fleet_enroll.EnrollmentDelivery(
+            approval, entry, fleet_roster.enroll(root, machine_id="8f" * 32, machine_pub=other.public_hex))
+        open_store().save_delivery(recovery.request_id, delivery, now_ms=at)
+        return {"request_id": recovery.request_id, "machine_id": machine_id, "runtime": {},
+                "proof": key.sign_hex(machine_boot.completion_input(
+                    request_id=recovery.request_id, roster_entry_id=entry.entry_id))}
+
+    yield SimpleNamespace(client=client, root=root, store=open_store, ask=ask, deliver=deliver)
+
+
+def test_joining_with_a_second_code_ends_the_request_of_the_first(joining):
+    from tools.dashboard import server
+
+    first = joining.ask(1, NOW_MS)
+    second = joining.ask(2, NOW_MS + 1)
+    assert server._fleet_enrollment_first_render()["request_id_prefix"] == second.request_id[:12]
+    done = joining.client.post("/api/fleet/enrollment/local-completion", json=joining.deliver(second, NOW_MS + 2))
+    assert done.status_code == 200, done.text
+    assert machine_boot.machine_id(org="machine") == fleet_enroll.assigned_machine_id(second.request)
+    assert joining.store().load(first.request_id) is None and joining.store().latest_any() is None
+    assert server._fleet_enrollment_first_render() is None, "the dashboard opens, now and after a restart"
+
+
+def test_a_computer_that_has_joined_comes_free_of_an_old_request(joining):
+    from tools.dashboard import server
+
+    second = joining.ask(2, NOW_MS)
+    assert joining.client.post(
+        "/api/fleet/enrollment/local-completion", json=joining.deliver(second, NOW_MS + 1)).status_code == 200
+    old = joining.ask(1, NOW_MS)                # as it was left there before
+    assert joining.store().latest_any() == old
+    assert server._fleet_enrollment_first_render() is None
+    assert joining.store().latest_any() is None
+
+
+def test_a_new_code_is_asked_for_until_it_is_answered(joining, monkeypatch):
+    """Started while the network doesn't answer: the page goes on with the new
+    code by itself, not with the request of the old one."""
+    import httpx
+
+    from tools.dashboard import server
+    from tools.network import fleet_enrollment_client, fleet_tunnel_server
+
+    old = joining.ask(1, NOW_MS)
+    new = joining.ask(2, NOW_MS + 1)
+    joining.store().delete(new.request_id)
+    monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: None)
+    monkeypatch.setenv("AUTONOMY_FLEET_INVITE", fleet_invite.encode(new.invite))
+    away, asked = [True], []
+
+    async def start_or_recover(self, invite):
+        asked.append(invite.invite_id)
+        if away:
+            raise httpx.ConnectError("no route")
+        self.state_store.save(new, now_ms=NOW_MS + 2)
+        return new
+
+    async def resume(self, recovery):
+        asked.append(recovery.request_id)
+        return EnrollmentResult(status="pending", recovery=recovery)
+
+    monkeypatch.setattr(fleet_enrollment_client.FleetEnrollmentClient, "start_or_recover", start_or_recover)
+    monkeypatch.setattr(fleet_enrollment_client.FleetEnrollmentClient, "resume", resume)
+    ask = lambda: joining.client.post("/api/fleet/enrollment/local-resume").json()  # noqa: E731
+    assert server._fleet_enrollment_first_render() == {"status": "asking"}
+    assert ask()["status"] == ask()["status"] == "unreachable"
+    assert joining.store().latest_any() == old, "nothing is lost while nobody answers"
+    away.clear()
+    said = ask()
+    assert said["status"] == "pending" and said["code"] == new.verification_code
+    assert server._fleet_enrollment_first_render()["request_id_prefix"] == new.request_id[:12]
+    assert ask()["status"] == "pending"
+    assert asked == [new.invite.invite_id] * 3 + [new.request_id], "the old request is never asked about"
+
+    monkeypatch.setenv("AUTONOMY_FLEET_INVITE", fleet_invite.encode(new.invite)[:-3])
+    assert server._fleet_enrollment_first_render()["status"] == "pending", "a code cut short leaves the request"
+
+
+def test_an_earlier_code_used_again_goes_on_with_its_own_request(joining, monkeypatch):
+    from tools.dashboard import server
+    from tools.network import fleet_enrollment_client, fleet_tunnel_server
+
+    first, second = joining.ask(1, 1), joining.ask(2, 2)
+    monkeypatch.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: None)
+    monkeypatch.setenv("AUTONOMY_FLEET_INVITE", fleet_invite.encode(first.invite))
+    client, resumed = fleet_enrollment_client.FleetEnrollmentClient, []
+
+    async def resume(self, recovery):
+        resumed.append(recovery.request_id)
+        return EnrollmentResult(status="pending", recovery=recovery)
+
+    monkeypatch.setattr(client, "resume", resume)
+    monkeypatch.setattr(client, "_verify_live_invite", staticmethod(lambda _invite: None))
+    ask = lambda: joining.client.post("/api/fleet/enrollment/local-resume").json()  # noqa: E731
+    assert joining.store().latest_any() == second
+    assert ask()["code"] == first.verification_code and not resumed
+    assert server._fleet_enrollment_first_render()["request_id_prefix"] == first.request_id[:12]
+    assert ask()["status"] == "pending" and resumed == [first.request_id]
+    assert joining.store().load(second.request_id) == second
+
+
+def test_a_request_stays_wherever_joining_is_not_certain(joining, monkeypatch):
+    from tools.dashboard import server
+    from tools.network import fleet_tunnel_server
+
+    old = joining.ask(1, NOW_MS)
+    pending = lambda: (server._fleet_enrollment_first_render() or {}).get("status")  # noqa: E731
+    assert pending() == "pending", "no machine id here"
+    machine_boot._write_row({"machine_id": "77" * 32}, org="machine")
+    assert pending() == "pending", "its id is not on the roster"
+    key = fleet_enroll.derive_machine_key(bytes.fromhex(joining.root.private_hex), "77" * 32)
+    fleet_roster.store_entry(fleet_roster.enroll(joining.root, machine_id="77" * 32, machine_pub=key.public_hex), org=None)
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(fleet_roster, "current_roster", lambda *a, **k: 1 / 0)
+        assert pending() == "pending", "a roster that can't be read is no sign"
+    with monkeypatch.context() as nobody:
+        nobody.setattr(fleet_tunnel_server, "_personal_root_pub", lambda: None)
+        assert pending() == "pending", "nobody's keys are here"
+    assert joining.store().latest_any() == old
+    assert pending() is None and joining.store().latest_any() is None
+
+
+def test_a_removed_computer_keeps_its_request(joining):
+    from tools.dashboard import server
+
+    old = joining.ask(1, NOW_MS)
+    machine_boot._write_row({"machine_id": "77" * 32}, org="machine")
+    key = fleet_enroll.derive_machine_key(bytes.fromhex(joining.root.private_hex), "77" * 32)
+    for entry in (fleet_roster.enroll, fleet_roster.kick):
+        fleet_roster.store_entry(entry(joining.root, machine_id="77" * 32, machine_pub=key.public_hex), org=None)
+    assert server._fleet_enrollment_first_render()["status"] == "pending"
+    assert joining.store().latest_any() == old
+
+
+def test_an_approved_join_that_is_not_finished_is_never_removed(joining):
+    from tools.dashboard import server
+
+    approved = joining.ask(1, NOW_MS)
+    joining.deliver(approved, NOW_MS + 1)
+    newer = joining.ask(2, NOW_MS + 2)
+    assert joining.store().clear(undelivered_only=True) == 1
+    assert joining.store().load(newer.request_id) is None
+    assert server._fleet_enrollment_first_render()["status"] == "approved"
+    assert joining.store().load_delivery(approved.request_id) is not None

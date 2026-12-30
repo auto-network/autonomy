@@ -344,6 +344,7 @@
         keyboardVisible: false,
         _restingViewportHeight: 0,
         _sheetWasOpen: false,
+        _noticed: null,
         _capsuleHoldTimer: null,
         _capsuleGesture: null,
         _capsuleMoveHandler: null,
@@ -419,6 +420,18 @@
                 }
               });
             });
+            // Refused, and nobody sees it: the box is shut and neither the session's page nor the island is there to say it. Once for each message,
+            // and never by opening the box, which would switch the microphone off. That nothing came back yet is said in the box alone.
+            var told = '';
+            Alpine.effect(function () {
+              var what = self.unconfirmed;
+              if (!what || !what.refused || told === what.localId) return;
+              told = what.localId;
+              if (self.showSheet || _viewerComposerActive() || document.body.classList.contains('has-island')) return;
+              self._notice('Message not confirmed');
+            });
+            // The open box says it itself.
+            Alpine.effect(function () { if (self.showSheet) self._notice(''); });
             // Feed live dictation into the durability outbox tile (auto-0530's
             // pinned tile) when inside the viewer for the bound session — the
             // CAPTURING state upstream of SENDING. bufferText streams into
@@ -511,6 +524,29 @@
         // Cross-session for the KEYBOARD sheet: input is bound to a different
         // session than the one being viewed, so a Send goes elsewhere. Reactive
         // off store props (boundSessionId + viewedSessionId the viewer publishes).
+        /* A message to the session these words are for, that wasn't confirmed. It stays with the session, where it can be sent again; nothing
+           else goes there before that is settled. It may have arrived, so its words are not put back here. */
+        get unconfirmed() {
+          var v = this.voice, id = v && !v.carried && v.deliveryMode !== 'voiceover' && (v.deliverySessionId || v.boundSessionId);
+          var s = id && typeof window !== 'undefined' && window.Alpine && window.Alpine.store('sessions') && window.Alpine.store('sessions')[id];
+          return s && s.outbox && s.outbox.state === 'unconfirmed' ? { id: id, refused: s.outbox.refused === true, localId: s.outbox.localId } : null;
+        },
+
+        // One notice at a time: what is still to be read there isn't said again. '' takes it away.
+        _notice(text) {
+          var old = this._noticed;
+          if (old && old.isConnected && old.textContent === text) return;
+          if (old) old.remove();
+          this._noticed = text && typeof window.showToast === 'function' ? window.showToast(text, 'error') : null;
+        },
+
+        openUnconfirmed() {
+          var what = this.unconfirmed;
+          if (!what) return;
+          this.dismissSheet();
+          if (!_viewerComposerActive() && window.SessionAddress && window.navigateTo) window.navigateTo(window.SessionAddress.href(what.id));
+        },
+
         get sheetCrossSession() {
           var v = this.voice;
           var delivery = v && (v.deliverySessionId || v.boundSessionId);
@@ -1005,7 +1041,13 @@
           }
           if (action === 'voiceover') return this.toggleVoiceover();
           if (action === 'send' && typeof this.voice.sendBuffer === 'function') {
-            return this._commitBuffer();
+            // Shut, the box can't say why it didn't go.
+            var self = this, sent = this._commitBuffer();
+            Promise.resolve(sent).then(function (ok) {
+              var why = self.voice.sheetError || (self.unconfirmed ? 'Message not confirmed' : '');
+              if (ok === false && why && !self.showSheet) self._notice(why);
+            });
+            return sent;
           }
           return false;
         },

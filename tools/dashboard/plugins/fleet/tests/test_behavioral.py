@@ -82,7 +82,9 @@ VIEW = {
     ],
     "invitation": {
         "status": "active",
-        "url": "AUTONOMY_FLEET_INVITE=signed-fixture.checksum",
+        "targetUuid": "11111111-1111-4111-8111-111111111111",
+        "url": "https://relay.example/l/" + "46" * 16,
+        "bootstrapCode": "AUTONOMY_FLEET_INVITE=signed-fixture.checksum",
         "publishedAt": 1_776_999_000_000,
         "expiresAt": 1_777_086_400_000,
         "publishingOrg": "autonomy",
@@ -211,6 +213,35 @@ class TestFleetPluginL2B:
         assert result["tunnel"]["display"] is None, result
         assert not ({"Grant", "Decline", "Retry", "Remove machine"} & set(result["buttons"]))
 
+    def test_deactivating_ends_it_here_first_and_revokes_the_link_it_was_told(self):
+        """Read from the page's own code, with the server's own list of what a
+        revoke accepts."""
+        from tools.dashboard import link_operations
+
+        _navigate_and_check("/sessions", "", wait_ms=200)
+        _install_stub()
+        _navigate_and_check("/fleet", "", wait_ms=500)
+        result = _ab_eval_batch("""
+            return new Promise(function (done) {
+              var sent = [], before = window.fetch;
+              window.fetch = function (input, init) {
+                var url = typeof input === 'string' ? input : input.url, body = init && init.body ? JSON.parse(init.body) : null;
+                if (body) sent.push([url, body]);
+                var answer = function (status, value) { return Promise.resolve(new Response(JSON.stringify(value), {status: status, headers: {'Content-Type': 'application/json'}})); };
+                if (url === '/api/fleet/invitations/deactivate') return answer(200, {ok: true, org: 'personal', token: '46'.repeat(16)});
+                if (url === '/api/links/operations') return answer(422, {error: 'invalid_request', detail: 'refused by the test'});
+                return before.apply(this, arguments);
+              };
+              var data = Alpine.$data(document.querySelector('[data-testid="fleet-fragment-root"]'));
+              data.disableInvitation().then(function () { window.fetch = before; done({sent: sent, says: data.invitationError}); });
+            });
+            """)
+        assert [url for url, _ in result["sent"]] == ["/api/fleet/invitations/deactivate", "/api/links/operations"]
+        operation = result["sent"][1][1]
+        assert operation["op"] == "revoke" and set(operation["request"]) == link_operations._REVOKE_FIELDS
+        assert operation["request"] == {"org": "personal", "token": "46" * 16}
+        assert result["says"] == "refused by the test", "what went wrong is said"
+
     def test_invitation_and_unknown_presence_are_presented_truthfully(self):
         _navigate_and_check("/sessions", "", wait_ms=200)
         _install_stub()
@@ -218,14 +249,16 @@ class TestFleetPluginL2B:
             "/fleet",
             """
             r.text = document.querySelector('[data-testid="fleet-fragment-root"]').innerText;
-            r.invite = document.querySelector('.invitation-code').innerText;
+            r.buttons = [...document.querySelectorAll('.invitation-buttons button')].filter(b => b.offsetParent).map(b => b.innerText.trim());
             r.source_ids_visible = r.text.indexOf('fleet-one') !== -1
               || r.text.indexOf('fleet-two') !== -1
               || r.text.indexOf('fleet-three') !== -1;
             """,
             wait_ms=300,
         )
-        assert result["invite"] == VIEW["invitation"]["url"]
+        # The link leads nowhere in a browser, so only the install code is offered.
+        assert result["buttons"] == ["Copy install code", "Deactivate Invitation"]
+        assert VIEW["invitation"]["url"] not in result["text"]
         # The fleet-wide "N machines" verdict line is gone: the approved design
         # answers "is my fleet converged" with the Sync activity block and the
         # per-machine status word instead of a header count. Nothing replaced

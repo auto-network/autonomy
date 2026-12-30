@@ -75,7 +75,7 @@ it('it could not begin: the reason, and Try again', async () => {
   const { v } = page((what) => (what.startsWith('GET signin?') ? [200, null] : [429, {}]));
   await v.goRenew('claude', 'acc 1');
   assert.deepEqual([v.signin, v.assistantBusy], [null, false]);
-  assert.match(v.assistantError, /already running/);
+  assert.match(v.assistantError, /^Another sign-in is open/);
   assert.match(HTML, /renewing && !signin && !assistantBusy">\s*<button data-testid="welcome-signin-again"/);
 });
 

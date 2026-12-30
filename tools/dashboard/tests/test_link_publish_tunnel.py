@@ -24,6 +24,7 @@ prepare is 422 with its reason.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -614,6 +615,84 @@ def test_revoke_over_tunnel_drops_local_grant(
     assert result["execution"]["via"] == "tunnel-control"
     assert recorder.calls == [(ORG, "revoke-link", {"token": token})]
     assert token not in _cached_grants()
+
+
+def _with_a_stored_key(token, org) -> None:
+    """The link's sealed key as it stands in *org*'s store, under its grant."""
+    from tools.graph import settings_ops
+    from tools.graph.schemas.network_identity import NETWORK_LINK_CHANNEL_KEY_SET_ID
+
+    db = settings_ops._open(org)
+    try:
+        db.conn.execute(
+            "INSERT INTO settings(id,set_id,schema_revision,key,payload,publication_state) VALUES(?,?,1,?,?,'raw')",
+            (f"key-{token[:6]}", NETWORK_LINK_CHANNEL_KEY_SET_ID, token, json.dumps("sealed")))
+        db.conn.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("left", [None, "the key", "the grant"])
+def test_a_link_that_has_ended_is_said_to_have_ended(
+    env, root, session_key, session_cert, monkeypatch, capsys, left,
+):
+    """By the dashboard's own answer, as the command and the page read it."""
+    from tools.graph import link_cmd
+
+    token = _seed_share_grant(root, session_key, session_cert, env, monkeypatch)
+    _install_control(monkeypatch, _ControlRecorder(reply={"ok": True, "token": token}))
+    if left == "the key":
+        # A key that can't be opened or removed here.
+        [grant] = link_approvals.settings_ops.read_owned_set(link_approvals.NETWORK_LINK_GRANT_SET_ID, org=ORG).members
+        _with_a_stored_key(grant.key, ORG)
+    elif left == "the grant":
+        def busy(*_a, **_k):
+            raise RuntimeError("the store is busy")
+        monkeypatch.setattr(link_approvals.settings_ops, "remove_setting", busy)
+    rid = client_post_revoke(env, token).json()
+    result = _decide_and_wait(env, rid, _tunnel_envelope(
+        session_key, session_cert, "/control/revoke-link", payload={}))
+    monkeypatch.setattr(link_cmd, "_api_request", lambda *_a, **_k: {"result": {"approved": True, **result}})
+    if left == "the grant":
+        with pytest.raises(SystemExit):
+            link_cmd._await_decision("id", "share-link revoke")
+        said = capsys.readouterr().err
+        assert result["execution"]["error"] in said and "The link has ended" in said and "failed" not in said
+    else:
+        assert link_cmd._await_decision("id", "share-link revoke")["key_cleanup"] is (left is None)
+        assert token not in _cached_grants()
+
+
+def test_the_key_of_a_link_in_the_personal_space_is_deleted_with_it(env, monkeypatch):
+    """It is written there without a signature, so it is deleted without one;
+    in a founded organization a deletion without one is refused."""
+    from tools.graph import settings_ops
+
+    for org in ("personal", ORG):
+        _with_a_stored_key("ab" * 16, org)
+    assert link_channel_key.drop_channel_key("ab" * 16, "personal") is True
+    # Asked directly: drop_channel_key can fail for other reasons as well.
+    with pytest.raises(settings_ops.SettingsSignerRefused, match="signer_unsigned_organization_secret"):
+        settings_ops.remove_setting("key-ababab", org=ORG)
+
+
+def test_a_key_stays_while_the_store_cannot_say_whether_it_has_a_ledger(env, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+
+    from tools.graph import settings_ops
+
+    _with_a_stored_key("ab" * 16, ORG)
+    asked, unreadable = settings_ops._refuse_organization_delete, sqlite3.connect(":memory:")
+    monkeypatch.setattr(settings_ops, "_refuse_organization_delete",
+                        lambda _db, org, row: asked(SimpleNamespace(conn=unreadable), org, row))
+    with pytest.raises(sqlite3.OperationalError):
+        settings_ops.remove_setting("key-ababab", org=ORG)
+    db = settings_ops._open(ORG)
+    try:
+        assert db.conn.execute("SELECT COUNT(*) FROM settings WHERE id='key-ababab'").fetchone()[0] == 1
+    finally:
+        db.close()
 
 
 def test_revoke_refused_without_scope(

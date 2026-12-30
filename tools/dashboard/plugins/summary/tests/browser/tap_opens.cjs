@@ -5,7 +5,8 @@ const ref = {kind: 'session', ref: 's1@alpha', label: 'Lending desk'}, opt = (id
 const lines = (n, more = []) => Array.from({length: n}, (_, i) => ({id: 'msg:' + i, who: i % 2 ? 'them' : 'you', text: (i % 2 ? 'Answer ' : 'Question ') + i, at: ago(9000 - i * 60), state: 'replied'})).concat(more);
 const talk = (l, unread) => ({lines: l, seen_key: 'msg:last', seen_at: unread ? null : ago(0)});
 const work = {state: 'working', title: 'Printing the sign', headline: 'x', steps: [{text: 'Choose the paper', state: 'done'}, {text: 'Print it', state: 'active'}, {text: 'Put it up', state: 'next'}], at: ago(100)};
-const ask = (id, q, more = {}) => ({id, ask: q, why: long, default: 'y', ref, options: [opt('y', 'Yes'), opt('n', 'No')], detail: [], asked_at: ago(9e3), state: 'ask', updated_at: ago(9e3), seen_at: ago(1), ...more});
+const ASKED = ago(9e3);        // one moment for all of them: of two questions the newer one is on top
+const ask = (id, q, more = {}) => ({id, ask: q, why: long, default: 'y', ref, options: [opt('y', 'Yes'), opt('n', 'No')], detail: [], asked_at: ASKED, state: 'ask', updated_at: ASKED, seen_at: ago(1), ...more});
 const CARDS = {question: ask('k:1', 'Tell them about the change?', {talk: talk(lines(4))}), answered: ask('k:1', 'Print the sign?', {answer: {option: 'y', label: 'Yes, print it', text: 'Yes, print it', at: ago(200), work}, talk: talk(lines(34))}),
   unread: ask('k:1', 'Print the sign?', {answer: {option: 'y', label: 'Yes, print it', text: 'Yes, print it', at: ago(200), work}, talk: talk(lines(6), true)}), words: ask('k:1', 'What should it say?', {answer: {option: 'own-words', label: 'Open on Saturdays.', text: 'Open on Saturdays.', at: ago(200), work: {state: 'queued', title: 'Sent to the session', title_ours: true, steps: [], at: ago(200)}}, talk: talk(lines(2))}),
   silent: ask('k:1', 'Print the sign?', {answer: {option: 'y', label: 'Yes, print it', text: 'Yes, print it', at: ago(200), work}}), status: null};

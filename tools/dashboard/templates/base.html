@@ -44,12 +44,22 @@
         if (window.location.pathname !== '/welcome') document.documentElement.classList.remove('welcome-shell');
       });
     }
+    // A picture that only decorates and can't be loaded leaves its place empty,
+    // never the browser's own frame. One with something to say keeps its words.
+    document.addEventListener('error', function (event) {
+      var i = event.target;
+      if (i && i.tagName === 'IMG' && (i.getAttribute('alt') === '' || i.classList.contains('sc-org-img'))) i.classList.add('img-gone');
+    }, true);
+    document.addEventListener('load', function (event) {
+      if (event.target && event.target.tagName === 'IMG') event.target.classList.remove('img-gone');
+    }, true);
     window.STATIC_V = (function () {
       var m = document.querySelector('meta[name="autonomy-static-version"]');
       var v = m && m.getAttribute('content');
       return v && v !== '__STATIC_VERSION__' ? '?v=' + encodeURIComponent(v) : '';
     })();
   </script>
+  <style>.img-gone { visibility: hidden !important; }</style>
   <!-- PWA -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -74,6 +84,7 @@
   <link rel="stylesheet" href="/static/css/turn-correction.css?v=__STATIC_VERSION__">
   <link rel="stylesheet" href="/static/css/identity-indicator.css?v=__STATIC_VERSION__">
   <link rel="stylesheet" href="/static/css/onboarding.css?v=__STATIC_VERSION__">
+  <link rel="stylesheet" href="/static/css/welcome-walk.css?v=__STATIC_VERSION__">
   <link rel="stylesheet" href="/static/css/org-settings.css?v=__STATIC_VERSION__">
   <link rel="stylesheet" href="/static/css/published-links.css?v=__STATIC_VERSION__">
   <link rel="stylesheet" href="/static/css/asset-presence.css?v=__STATIC_VERSION__">
@@ -113,6 +124,7 @@
   <script src="/static/js/org-settings.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/org-charter.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/published-links.js?v=__STATIC_VERSION__" defer></script>
+  <script src="/static/js/lib/newer-files.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/lib/session-address.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/asset-presence.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/org-picker.js?v=__STATIC_VERSION__" defer></script>
@@ -129,8 +141,11 @@
   <script src="/static/js/pages/personal-profile.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/operator-messages.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/profile-sheet.js?v=__STATIC_VERSION__" defer></script>
+  <script src="/static/js/setup-line.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/pages/welcome-come-back.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/pages/welcome-ways.js?v=__STATIC_VERSION__" defer></script>
+  <script src="/static/js/pages/welcome-home.js?v=__STATIC_VERSION__" defer></script>
+  <script src="/static/js/pages/welcome-walk.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/pages/welcome.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/accept-invitation.js?v=__STATIC_VERSION__" defer></script>
   <script src="/static/js/network-join.js?v=__STATIC_VERSION__" defer></script>
@@ -526,7 +541,7 @@
     /* What the app does by itself, left of the status (js/lib/front-notices.js).
        On the front page it takes the place of the restart bar. */
     #front-page-notices, #front-page-notices-panel { display: none; }
-    body.front-page .sse-banner { display: none !important; }
+    body.front-page .sse-banner, body:has([data-testid="welcome"]) .sse-banner { display: none !important; }
     body.front-page #front-page-notices:not([hidden]) {
       position: absolute; left: 46px; z-index: 1; min-width: 44px; height: 44px; padding: 0 5px; display: flex; align-items: center;
       justify-content: center; gap: 3px; border: 0; border-radius: 14px; background: none; color: var(--fp-ink); transition: background .15s;
@@ -2896,6 +2911,10 @@
         <div class="voice-sheet__error"
              x-show="$store.voice.sheetError"
              x-text="$store.voice.sheetError"></div>
+        <div class="voice-sheet__error voice-sheet__lost" role="status" data-testid="voice-unconfirmed" x-show="unconfirmed" x-cloak>
+          <span>Not confirmed</span>
+          <button type="button" class="voice-sheet__switch" @click="openUnconfirmed()">Open session</button>
+        </div>
         <div class="voice-sheet__chips"
              x-show="!voiceoverMode && $store.voice.attachments.length"
              x-cloak>

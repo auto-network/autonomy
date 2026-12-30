@@ -183,6 +183,14 @@ test('a revoke signs the revoke route with an empty payload and no TTL', async (
   assert.deepEqual(operationBody(), { envelope: { signed: 'envelope' } });
 });
 
+test('what a revoke says: an invitation to a computer is over, anything else stays as it is', async () => {
+  for (const [type, label, says] of [['note', 'Note', 'The link stops working now; the note itself is unchanged.'], ['fleet:join', 'Fleet machine invitation', 'The invitation stops working now.']]) {
+    q('dialog')?.remove();
+    await openLinkCentralApproval(item({ op: 'revoke', ttl: null, target_type: type, type_label: label }));
+    assert.equal(q('#effect').textContent, says);
+  }
+});
+
 test('a failed operation is reported with the server text, and nothing is re-granted', async () => {
   execution = { ok: false, error: 'the registry refused the link' };
   await openLinkCentralApproval(item());

@@ -193,7 +193,9 @@ async function router(url, opts) {
       SERVER.state = p;
       SERVER.armor = body.candidate_armor;
       SERVER.commits.push({ operations: body.operations, armor: body.candidate_armor });
-      return jsonResponse({ ok: true, ...viewFrom(SERVER.state) });
+      return jsonResponse({ ok: true, ...viewFrom(SERVER.state),
+        ...(body.operations.some((o) => o.op === 'change_password')
+          ? { old_password: { ended: true, other_computers: true } } : {}) });
     } catch (e) { return jsonResponse({ ok: false, error: e.message }); }
   }
   if (u.includes('/api/identity/factor-policy')) {
@@ -485,6 +487,11 @@ test('a staged password change commits and re-keys the armor', async () => {
   const envelope = await parseFactorPolicyArmor(committed.armor);
   assert.equal(envelope.generation, 3);
   const pwFactor = envelope.factors.find((f) => f.factor_id === 'pw.main');
+  // what became of the old one's other sign-ins stands there, and stays
+  await until(() => q('.oldpw') && visible(q('.oldpw')), 'the lines about the old password');
+  assert.deepEqual(qa('.oldpw p').map((p) => p.textContent), [
+    'Other sign-ins with your old password have ended here.',
+    'On your other computers they can last up to 7 more days.']);
   // the NEW password opens the new generation; the old one no longer does
   const seed = await openPasswordFactor(envelope.root_pub, pwFactor, PW2);
   (await openFactorPolicyArmor(committed.armor, { 'pw.main': seed })).seed.fill(0);

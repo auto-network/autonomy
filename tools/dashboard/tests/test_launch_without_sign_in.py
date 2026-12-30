@@ -143,7 +143,7 @@ def test_a_command_with_a_key_is_in_none_of_them_nor_in_the_row(db, monkeypatch,
         SimpleNamespace(tmux_name="auto-1", config={"kind": "container"}), SessionLifecycleStateWriter())
     out = _everywhere()
     assert KEY not in json.dumps(out, default=str) and KEY not in _row()
-    assert out["page"]["reason"] == "Its container didn't start. The details are in the dashboard's log."
+    assert out["page"]["reason"] == "Couldn't start the container. Details are in the dashboard log."
 
 
 def test_a_key_printed_on_the_terminal_stays_in_the_row(db):
@@ -226,7 +226,7 @@ def test_what_git_said_stands_in_place_of_the_log(db):
         "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights"))
     SessionLifecycleStateWriter().fail("auto-1", phase="preparing", reason=str(failed), **launch_failures.told(failed))
     out = _everywhere()
-    assert out["page"]["reason"] == ("Its code couldn't be fetched. Git says: \u201cCould not resolve hostname github.com: "
+    assert out["page"]["reason"] == ("Couldn't fetch the code. Git: \u201cCould not resolve hostname github.com: "
                                      "Temporary failure in name resolution\u201d.")
     assert KEY not in json.dumps(out, default=str)
 
@@ -250,7 +250,7 @@ def test_one_line_of_git_and_never_a_password(git_says, said):
 def test_a_kind_without_its_names_falls_back_to_the_step(db, about):
     SessionLifecycleStateWriter().fail("auto-1", phase="preparing", reason="x", kind="secret-missing", about=about)
     assert _everywhere()["page"] == {
-        "reason": "Setting up its folder failed. The details are in the dashboard's log.", "needs": None, "start_again": False}
+        "reason": "Couldn't create the session folder. Details are in the dashboard log.", "needs": None, "start_again": False}
 
 
 def test_a_session_ended_at_its_memory_limit_still_says_so(db):
@@ -264,7 +264,7 @@ def test_one_odd_row_takes_no_list_away(db, detail):
     dashboard_db.get_conn().execute("UPDATE tmux_sessions SET lifecycle_detail=?", (detail,))
     dashboard_db.get_conn().commit()
     out = _everywhere()
-    assert len(out["list"]) == 1 and out["page"]["reason"].startswith("It didn't start.")
+    assert len(out["list"]) == 1 and out["page"]["reason"].startswith("Couldn't start the session.")
 
 
 def test_it_is_listed_for_a_day(db, monkeypatch):

@@ -201,17 +201,17 @@ def test_unarmed_with_no_dashboard_credential_is_needs_unlock():
                scopeStates=[_scope("unarmed")], dashboardCredentialPresent=False)
     [row] = _render([{"machine": m, "state": _serving_state(m)}])
     assert row["status"] == "Needs unlock" and row["statusTone"] == "failed"
-    assert "personal" in row["note"] and "Unlock" in row["note"]
+    assert "personal" in row["note"] and "Sign in on this computer." in row["note"]
 
 
-def test_unarmed_with_the_dashboard_credential_present_is_rearm_failed():
+def test_unarmed_with_the_dashboard_credential_present_is_brought_back_by_a_restart():
     m = _local(tunnelServing=False, tunnelScopesDown=["personal"],
                scopeStates=[_scope("unarmed"), _scope("serving", "anchore", True)],
                dashboardCredentialPresent=True)
     [row] = _render([{"machine": m, "state": _serving_state(m)}])
-    assert row["status"] == "Re-arm failed" and row["statusTone"] == "failed"
+    assert row["status"] == "Not connected" and row["statusTone"] == "failed"
     assert "personal" in row["note"] and "anchore" not in row["note"]
-    assert "unlock is not needed" in row["note"]
+    assert "Restart this computer, then sign in on it." in row["note"]
 
 
 def test_launch_failing_with_the_key_present_names_the_connector():
@@ -219,8 +219,8 @@ def test_launch_failing_with_the_key_present_names_the_connector():
                scopeStates=[_scope("launch-failing", "dynbench", True)],
                dashboardCredentialPresent=True)
     [row] = _render([{"machine": m, "state": _serving_state(m)}])
-    assert row["status"] == "Connector not starting"
-    assert "dynbench" in row["note"] and "serve log" in row["note"]
+    assert row["status"] == "Not connected"
+    assert "dynbench" in row["note"] and "Restart this computer" in row["note"]
 
 
 def _paused_peer(**over):
