@@ -3,12 +3,13 @@
 A link serves rows. Every row was authored by one origin machine, recorded
 in the org store's catalog with that origin and the origin's own timestamp.
 The publisher maps each origin to the persona it belongs to (its own
-personal roster for its own machines; the persona write floor record listing the
-machine for every other persona) and keeps the newest timestamp per
-persona. The registry stores that map on the link row and the relay dials
+personal roster for its own machines, removed ones too; the persona write floor
+record listing the machine for every other persona; for another's removed
+machine the row that persona signed, autonomy.org.ended-computer) and keeps
+the newest timestamp per persona. The registry stores that map on the link row and the relay dials
 only members whose advertised frontiers cover every entry.
 
-An author machine that no persona write floor record lists yet cannot be
+An author machine that none of these names yet cannot be
 attributed, and the publish refuses with that machine named rather than
 guessing (expected only for a persona whose first write floor has not propagated).
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterable, Mapping
 
+from tools.network import org_member_channel
 from tools.network.fleet_sync import write_floors
 from tools.network.fleet_sync.codec import encode_value
 from tools.network.fleet_sync.policies import TABLE_POLICIES
@@ -89,17 +91,21 @@ def personas_of_origins(
     for persona, record in write_floors.persona_write_floors(conn).items():
         for machine in (record.get("machines") or {}):
             listed[str(machine)] = persona
+    ended = org_member_channel.ended_writers(conn) if origins.keys() - own - listed.keys() else {}
     out: dict[str, int] = {}
     for origin, stamp in origins.items():
-        persona = own_persona if origin in own else listed.get(origin)
-        if persona is None:
+        if origin in own or origin in listed:
+            personas = {own_persona if origin in own else listed[origin]}
+        else:
+            personas = ended.get(origin)        # all who say it was theirs
+        if not personas:
             raise LinkRequirementError(
                 f"author machine {origin[:12]} is not yet attributed to a "
                 "persona (no persona write floor lists it); publish again after one "
                 "sync round"
             )
-        if stamp > out.get(persona, -1):
-            out[persona] = stamp
+        for persona in personas:
+            out[persona] = max(stamp, out.get(persona, -1))
     return out
 
 

@@ -172,7 +172,7 @@ def _persona_for_org(org: str) -> tuple[str, str]:
     per-machine personal ledger genesis would fork the label across the
     fleet. The personal registry binding already publishes the root pub, so
     nothing is disclosed that was not. Organizations keep their ledger-derived
-    personas, which is what keeps an operator's organizations unlinkable.
+    personas: a person has a different key in each organization.
     """
     if org == "personal":
         from tools.graph import org_ops as _org_ops
@@ -837,6 +837,8 @@ def transition_reservation(org: str, key: str, state: str) -> tuple[dict, bool]:
 _ZONE_ERROR_CODES = {
     "zone-invalid": ("zone_invalid", 400),
     "zone-unverified": ("zone_unverified", 409),
+    "zone-unknown": ("zone_unknown", 503),
+    "too-fast": ("zone_unknown", 503),
     "zone-owned-elsewhere": ("zone_owned_elsewhere", 409),
     "zone-not-owned": ("zone_not_claimed", 409),
     "not-authorized": ("zone_not_authorized", 403),
@@ -914,15 +916,26 @@ def _control_once_connected(org: str, op: str, args: dict) -> dict:
 
 def claim_zone(org: str, zone: object, binding_kind: object, *, control=None) -> tuple[dict, bool]:
     """Ask the registry to verify and claim ``zone`` for this organization,
-    then record the verified claim. The registry's verdict is the authority;
-    the row is only written on success."""
+    then record the verified claim. The registry's verdict is the authority:
+    a zone that was active here and is refused, because its records are gone or
+    it is somebody else's by now, is active no longer. Records that couldn't be
+    read (``zone_unknown``) change nothing."""
     zone = validate_zone(zone)
     if binding_kind not in ZONE_BINDING_KINDS:
         raise ValueError("unknown binding kind")
-    reply = _zone_control(
-        org, "serve.zone.claim", {"zone": zone, "binding_kind": binding_kind},
-        control or _control_once_connected,
-    )
+    try:
+        reply = _zone_control(
+            org, "serve.zone.claim", {"zone": zone, "binding_kind": binding_kind},
+            control or _control_once_connected,
+        )
+    except ServicePublicationError as exc:
+        had = next((m for m in _zone_members(org) if m.key == zone), None)
+        if exc.code in {"zone_unverified", "zone_owned_elsewhere"} and had is not None \
+                and had.payload.get("state") == "active" and had.payload.get("binding_kind") == binding_kind:
+            settings_ops.upsert_by_key(
+                SERVE_ZONE_SET_ID, SERVE_ZONE_REVISION, zone,
+                {**had.payload, "state": "revoked", "updated_at": _utc_now()}, org=org)
+        raise
     if reply.get("zone") != zone:
         raise ServicePublicationError("zone_refused", 409, "registry answered for another zone")
     now = _utc_now()

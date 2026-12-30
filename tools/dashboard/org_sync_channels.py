@@ -11,7 +11,7 @@ one credential:
   whether a peer's persona is a member;
 * a persona certificate over this machine's per-organization SERVING
   machine key (auto-e2ufw: derived from the root, the genesis and the
-  machine id, unlinkable across organizations, the relay's name for the
+  machine id, a different key in each organization, the relay's name for the
   machine) with scope ``fleet:sync`` and ``org`` = the genesis id, minted in
   the operator's browser at sign-on and delivered alongside the fleet
   runtime credential as ``org_sync_certs`` {slug: cert}. The personal
@@ -311,13 +311,15 @@ def _claim_id_at(slug: str, record: dict | None, persona_pub: str) -> str | None
 
 
 def _callables(slug: str) -> dict[str, Callable]:
-    """The organization hello's membership callable for this dashboard's
-    *slug*: the member list of its own ledger
-    (org_member_channel.member_list, cached by ledger depth)."""
+    """What the organization's hello asks of this dashboard's *slug*: the
+    member list of its own ledger (org_member_channel.member_list, cached by
+    ledger depth), and which computers their members have removed."""
     from tools.network import org_member_channel
     from tools.network.ledger.store import org_ledger_db_path
 
-    return {"ledger_members": lambda: org_member_channel.member_list(org_ledger_db_path(slug))}
+    return {"ledger_members": lambda: org_member_channel.member_list(org_ledger_db_path(slug)),
+            "ended": lambda machine, persona: org_member_channel.ended_computer(
+                org_ledger_db_path(slug), machine, persona)}
 
 
 def _build(slug: str, cert_dict: dict, machine_key, advertised) -> Any | None:

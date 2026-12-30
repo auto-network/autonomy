@@ -740,6 +740,7 @@ def _insert(conn: sqlite3.Connection, table: str, row: dict[str, object]) -> Non
 
 LEDGER_EVENT_SET_ID = "autonomy.org.ledger-event"
 FLEET_ROSTER_SET_ID = "autonomy.fleet.roster"
+_CONNECTION_SETS = ("autonomy.fleet.connection-cert", "autonomy.fleet.ended-connection")
 PERSONAL_IDENTITY_SET_ID = "autonomy.identity.personal"
 
 
@@ -1040,6 +1041,28 @@ def _verify_roster_row(conn: sqlite3.Connection, row: dict[str, object]) -> str 
     return None
 
 
+def _verify_connection_row(conn: sqlite3.Connection, row: dict[str, object]) -> str | None:
+    """Like a roster entry: the row carries the personal root's own signature,
+    checked once, as it arrives (schemas/fleet_connection.py). Which computer a
+    key belongs to is not part of it: a key stays with the computer it was
+    first recorded for, and that record is written before the key is used."""
+    from tools.graph.schemas import fleet_connection
+
+    root_pub = _held_personal_root(conn)
+    if not root_pub:
+        return "settings_signature_pending"
+    try:
+        payload = json.loads(str(row["payload"]))
+        fleet_connection.check(str(row["set_id"]), row.get("key"), payload, root_pub=root_pub)
+        for (held,) in conn.execute("SELECT payload FROM settings WHERE set_id = ? AND key = ?",
+                                    (row["set_id"], row["key"])):
+            if json.loads(held)["machine_id"] != payload["machine_id"]:
+                return "settings_signature_invalid"
+    except (ValueError, TypeError, KeyError):
+        return "settings_signature_invalid"
+    return None
+
+
 def _judge_settings_row(conn: sqlite3.Connection, row: dict[str, object], fold) -> str | None:
     """Steps 2 to 6 of the boundary (design of record, "Verification, at
     the boundaries") for a row whose signature already verified. *fold* is
@@ -1222,6 +1245,13 @@ def materialize(
                     continue
                 if table == "settings" and row.get("set_id") == FLEET_ROSTER_SET_ID:
                     verdict = _verify_roster_row(conn, row)
+                    if verdict is not None:
+                        rejected.append(
+                            (mutation.table, tuple(mutation.address), verdict)
+                        )
+                        continue
+                if table == "settings" and row.get("set_id") in _CONNECTION_SETS:
+                    verdict = _verify_connection_row(conn, row)
                     if verdict is not None:
                         rejected.append(
                             (mutation.table, tuple(mutation.address), verdict)

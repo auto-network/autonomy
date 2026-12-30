@@ -26,14 +26,25 @@ case "${1:-}" in
 esac
 docker info >/dev/null 2>&1 || { echo "Docker does not answer. Start it, or run this with sudo if your account may not use Docker." >&2; exit 2; }
 
+signins() {  # signins ours|unknown ; sign-ins begun before they carried a label: the whole name, and the
+    # image they were started from, which Docker keeps also when that name has moved to a newer build
+    local name whose
+    docker ps -a --format '{{.Names}}' | grep -E '^autonomy-signin-[0-9a-f]{8,12}$' | while read -r name; do
+        case "$(docker inspect --format '{{.Config.Image}}' "$name" 2>/dev/null)" in
+            autonomy-session|autonomy-session:latest) whose=ours ;;
+            *) whose=unknown ;;
+        esac
+        [[ "$whose" != "$1" ]] || echo "$name"
+    done
+}
 containers() {  # a session carries no project label: it is known by the volumes it uses;
-    # an open sign-in to an assistant has neither: its whole name and our image say it
+    # an open sign-in to an assistant has neither: its own label says it
     local v by=()
     for v in $VOLUMES; do by+=(--filter "volume=$v"); done
     { docker ps -a --format '{{.Names}}' --filter "$PROJECT"
       docker ps -a --format '{{.Names}}' ${by[@]+"${by[@]}"}
-      docker ps -a --format '{{.Names}} {{.Image}}' \
-          | sed -nE 's/^(autonomy-signin-[0-9a-f]{8,12}) autonomy-session(:latest)?$/\1/p'
+      docker ps -a --format '{{.Names}}' --filter label=autonomy.signin
+      signins ours
       docker ps -a --format '{{.Names}}' --filter "network=$LEASES"; } | sed "/^$/d" | sort -u
 }
 steps() {  # steps ours|unknown [running] ; the containers of an image's build that was cut off, or is at work
@@ -87,7 +98,9 @@ remove_startup() {  # remove_startup <name>; Windows has to say that it is gone,
 
 show() { echo; echo "$1"; if [[ -n "$2" ]]; then printf '%s\n' "$2" | sed 's/^/  /'; else echo "  none"; fi; }
 C="$(containers)" B="$(steps ours)" V="$(volumes)" N="$(networks)" I="$(images)" S="$(startup)"
-if [[ -z "$C$B$V$N$I$S" ]]; then echo "Nothing of Autonomy's is in this Docker."; exit 0; fi
+U="$(signins unknown | grep -vxF -f <(printf '%s\n' "$C"))"
+left_alone() { [[ -z "$U" ]] || show "These containers stay, because nothing shows that they are Autonomy's:" "$U"; }
+if [[ -z "$C$B$V$N$I$S" ]]; then echo "Nothing of Autonomy's is in this Docker."; left_alone; exit 0; fi
 echo "This is what belongs to Autonomy in this Docker:"
 show "Containers, running assistants included:" "$C"
 [[ -z "$B" ]] || show "Unfinished steps of building the assistants' images:" "$B"
@@ -95,6 +108,7 @@ show "Volumes, with all notes, sessions and keys:" "$V"
 show "Networks:" "$N"
 show "Images:" "$I"
 [[ -z "$S" ]] || show "Among the programs Windows starts when you sign in:" "$S"
+left_alone
 echo
 [[ $LIST_ONLY -eq 1 ]] && exit 0
 echo "Check that everything in this list is Autonomy's. It is deleted for good; only a backup brings it back."

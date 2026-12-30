@@ -128,7 +128,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 
 - **derived** from `recovery_code` via HKDF(genesis_id)
 - **derivation purpose** `autonomy.recovery.member-sign.v1`
-- **reaches** Exactly one act: the recovery-authorized door of member.rekey. The genesis_id in the derivation keeps an identical printed code from linking personas across organizations.
+- **reaches** Exactly one act: the recovery-authorized door of member.rekey. With the genesis_id in the derivation, one printed code gives a different key in each organization.
 - **snapshot** Nothing — no plaintext, no content, no authority beyond the one door.
 - **live?** Yes — the rekey event must reach the ledger fold.
 - **revoke** Enrolled at member.claim; changing it requires the current member recovery key or the org root. No event adds one after member.claim.
@@ -168,7 +168,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** The organization's declared recovery factor. Its public half is in the ledger genesis (recovery.recovery_pub) and at the registry, and it co-signs every org-root rotation (recovery_continuity) and the registry rebind.
 - **snapshot** Nothing; it signs and never decrypts.
 - **live?** Yes — its signatures must reach the ledger and the registry.
-- **revoke** A dual-signed org-root rotation that declares a new recovery key.
+- **revoke** By design, a dual-signed org-root rotation that declares a new recovery key.
 - **bound** The ceremony.
 - **sealed to** recovery_slot_recipient — autonomy.network.org-recovery-key row in the personal store; purpose `autonomy/org-recovery-key/v1`
 - **code** `tools/dashboard/static/js/ceremony/founding.js:mintOrgRecoveryKey` · `tools/network/ledger/fold.py:_h_key_rotate`
@@ -181,7 +181,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** Genesis, key rotation, serve-certificate minting, registration, and rebind. It is not a domain principal: it holds no KEM credential and receives no capability grants.
 - **snapshot** No content.
 - **live?** Yes — it must reach the ledger or registry to be used.
-- **revoke** Org-vouch or dual-signed org-root rotation; both are ceremonies.
+- **revoke** By design, org-vouch or dual-signed org-root rotation; both are ceremonies.
 - **bound** The ceremony.
 - **code** `tools/network/ledger/fold.py:_h_key_rotate`
 - **crib** §8, §9
@@ -205,7 +205,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** Persona-required Settings writes in the personal store (replacing an existing secured secret, any change to access).
 - **snapshot** Authority to sign those writes until the personal root rotates.
 - **live?** Yes — rows must reach the operator's other machines.
-- **revoke** Personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.
+- **revoke** By design, personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.
 - **bound** The personal store.
 - **crib** §11
 - **notes** personal_genesis_id = sha256("autonomy/personal-scope/v1" || root_pub); no ledger event exists for it (there is no personal ledger). check_signer verifies against a synthesized one-member authority view. Called persona_personal in the decision note (auto-r2lpw.16; graph://52d41773-fb9 §12 item 3).
@@ -214,10 +214,10 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### persona_signing_key — signing, cold (Deriving it requires the personal root seed.)
 
 - **derived** from `personal_root_seed` via derive_persona(genesis_id)
-- **reaches** Authorship of the persona's ledger events and key-control records in one organization. The genesis_id input keeps personas unlinkable across organizations.
+- **reaches** Authorship of the persona's ledger events and key-control records in one organization. With the genesis_id input, a person has a different key in each organization.
 - **snapshot** Authority to sign as the persona until rekeyed away.
 - **live?** Yes — records must reach honest nodes.
-- **revoke** member.rekey moves the persona to a new key.
+- **revoke** By design, member.rekey moves the persona to a new key.
 - **bound** The persona's membership.
 - **code** `tools/network/idkit/persona.py:derive_persona`
 - **crib** §2
@@ -229,7 +229,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** Every purpose key ever derivable from it, and every vault policy class through each class's root-anchor wrap. Root authority reconstitutes the whole identity.
 - **snapshot** Total and unbounded, across every organization.
 - **live?** No.
-- **revoke** None. The remedy is personal-root rotation, which requires the old root, the new root, and the enrolled recovery key (make_rotation in tools/network/idkit/root_rotation.py).
+- **revoke** None. The remedy by design is personal-root rotation, which requires the old root, the new root, and the enrolled recovery key (make_rotation in tools/network/idkit/root_rotation.py).
 - **bound** None.
 - **sealed to** factor_recipient — root factor policy envelope share; purpose `autonomy/root-factor-recipient/v1`
 - **sealed to** recovery_slot_recipient — armor recovery slot; purpose `autonomy/recovery-armor/v1`
@@ -243,7 +243,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** Three domain-separated derivations, none reaching another: the armor recovery slot recipient, the recovery signing key, and the per-organization member recovery keys. The armor recipient opens the matching recovery slot, restoring personal-root authority.
 - **snapshot** With the matching encrypted recovery record, restores the personal root and its downstream authority. This is the intentional master recovery capability, independent of the normal factor policy.
 - **live?** No.
-- **revoke** Replacement with the code in hand runs replace_recovery_slot (tools/network/idkit/root_factor_policy.py). Regeneration with the code lost is the witnessed succession window: declaration, blocking alert, cancellation or veto, completion after the window.
+- **revoke** By design, replacement with the code in hand runs replace_recovery_slot (tools/network/idkit/root_factor_policy.py). Regeneration with the code lost is the witnessed succession window: declaration, blocking alert, cancellation or veto, completion after the window.
 - **bound** None.
 - **code** `tools/network/idkit/recovery.py` · `tools/network/idkit/root_factor_policy.py:open_root_with_recovery`
 - **crib** §9
@@ -257,7 +257,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 - **reaches** The recovery co-signature on personal-root rotation and on recovery-code succession declarations.
 - **snapshot** Nothing; it signs and never decrypts.
 - **live?** Yes — its signatures must reach a verifier.
-- **revoke** Recovery-code succession (the witnessed window).
+- **revoke** By design, recovery-code succession (the witnessed window).
 - **bound** The acts it co-signs.
 - **code** `tools/network/idkit/recovery.py:recovery_signing_key` · `tools/network/idkit/root_rotation.py:rotation_recovery_input`
 - **crib** §9
@@ -371,7 +371,7 @@ Custody describes intended storage; read each snapshot's stated conditions separ
 ### host_persona_signing_key — signing, memory (Derived from the host seed when the host service needs it; not stored.)
 
 - **derived** from `host_seed` via derive_persona(genesis_id)
-- **reaches** The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input keeps a host's keys unlinkable across organizations.
+- **reaches** The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input gives a host a different key in each organization.
 - **snapshot** Authority to act as the host member until it is removed.
 - **live?** Yes — its records must reach honest nodes.
 - **revoke** Removal of the host from the organization's ledger.

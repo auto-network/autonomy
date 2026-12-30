@@ -417,8 +417,7 @@ class FirstSetupMiddleware:
             return JSONResponse({"error": "the code could not be checked; "
                                           "the container's output says why"}, status_code=503)
         if token is None:
-            return JSONResponse({"error": "That code isn't right, or it has run out. "
-                                          "Below you see how to get a new one."},
+            return JSONResponse({"error": "Wrong or expired code"},
                                 status_code=403)
         response = JSONResponse({"ok": True})
         # Secure except on the loopback door, where Safari drops such a cookie.
@@ -485,7 +484,8 @@ def recorded() -> dict | None:
 
 def page_html() -> str:
     return (Path(__file__).parent / "templates" / "first-setup.html").read_text() \
-        .replace("__COMMAND__", COMMAND)
+        .replace("__COMMAND__", COMMAND) \
+        .replace("__LINE__", (Path(__file__).parent / "static" / "js" / "setup-line.js").read_text())
 
 
 def _forget_record_in(folder: str) -> int:

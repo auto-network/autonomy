@@ -1,6 +1,7 @@
 # Parts made by others
 
-They keep their own licences. Whoever passes Autonomy on keeps their notices.
+Autonomy's own code is under the MIT licence ([`LICENSE`](LICENSE)). These parts
+keep their own licences. Whoever passes Autonomy on keeps their notices.
 
 ## In this repository
 
@@ -13,7 +14,9 @@ They keep their own licences. Whoever passes Autonomy on keeps their notices.
 | OpenPGP.js | `tools/dashboard/static/vendor/` | LGPL-3.0; its source: <https://github.com/openpgpjs/openpgpjs/tree/v6.3.1> |
 | Newsreader, Hanken Grotesk, Bricolage Grotesque (typefaces) | `tools/dashboard/plugins/summary/page/fonts/` | SIL Open Font License 1.1 |
 | Kernel configuration of Firecracker's tests, and one made from it | `tools/fleet/firecracker/kernel/*.config` | Firecracker: Apache-2.0 |
+| Pictures of the task cards | `tools/dashboard/plugins/summary/page/pictures/` | Made with FLUX, a model by Black Forest Labs. Not under the MIT License: they may be passed on with Autonomy, but not used to train AI models, and the data about their origin stays in the files |
 | Marks of Claude, OpenAI and Grok | `tools/dashboard/static/img/providers/` | Their owners' marks, shown to name the assistant in use |
+| Marks of organizations | `tools/dashboard/static/orgs/` | Their owners' marks, shown to name the organization |
 
 Each licence text lies next to its part. Versions, origins and checksums of the
 browser parts: `tools/dashboard/static/vendor/VENDOR.md`.

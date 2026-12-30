@@ -1,0 +1,70 @@
+# Names nobody can choose, except under serve.auto.network, which came before
+# this list, because a visitor would take the page
+# for something it isn't. Also refused when only spelt alike (paypa1). Ordinary
+# words stay free. Names of other people's brands belong to their owners; they
+# stand here only so that nobody can pretend to be them.
+
+# 1. The service itself: its pages, its helpers, its machines
+about abuse access account accounts accounting activate activation admin administration administrator admins
+alert alerts announcement announcements api apis appeal archive assets auth authenticate authentication
+authenticator authorize autoconfig autodiscover autonomy autopay backup backups banned beta billing blocked blog
+broadcast cdn certificate certificates changelog chargeback checkout claim claims cloud community company compliance
+config confirm confirmation console contact contacts control copyright credentials credit credits customer
+customercare customers customerservice dashboard data debug default delivery demo dev developer developers dispute
+disputes dmca dns docs documentation domain domains download downloads email emails emergency employee employees
+enterprise error errors example faq feedback file files finance forgot forum founder fraud free ftp gateway guard
+guide guides help helpcenter helpdesk helpline home host hosting hostmaster hotline id identity imap inbox info
+infrastructure install installer internal invoice invoices issue issues jobs kyc legal license licenses link links
+live local localhost lock log login logon logout logs mail mailbox mailer mailserver main maintenance manage
+management manager media member members message messages mirror mobile moderation moderator monitor monitoring
+mtasts mx name nameserver network networks news newsletter nobody noreply notice notices notification
+notifications ns1 ns2 null oauth office official onboarding openid operations operator operators order orders origin
+owner partner partners passkey passkeys password passwords pay payment payments payout payouts phishing platform
+policy pop3 portal postmaster premium press pricing privacy private prod production profile promo proxy public
+purchase recover recovery refund refunds register registrar registration registry relay release releases renew renewal
+report reports reset restore review root router safety sales sandbox secure secured security server servers service
+services session sessions settings setup shop signin signon signup singlesignon smtp ssl sso staff stage staging static
+statistics status store subscribe subscription subscriptions support suspended suspension sysadmin system systems
+team teams telemetry terms test testing tickets token tokens tracking transaction transactions transfer trust
+trustandsafety unblock undefined unlock unsubscribe update updates upgrade upload uploads user users validate
+validation vault verification verified verify vpn wallet warning webadmin webhook webhooks webmail webmaster website
+welcome whois withdraw withdrawal wpad www
+
+# 2. What claims to be an office, a school or a health service
+admissions airforce ambassador ambassade ambassy ambulance antitrust army attorneygeneral bailiff bordercontrol
+borderpolice cadastre census centralbank chamberofcommerce childsupport cityhall citycouncil civilregistry
+coastguard congress constitution consulate consulates council county court courts courthouse customs customsoffice
+defence defense department departamento diploma diplomas districtattorney driverslicense driverlicense electoral
+electioncommission elections embassy emergencyservices enrolment enrollment europol examinationoffice examoffice
+exams federal federalcourt federalpolice financeministry firedepartment foreignministry foreignoffice gobierno
+government governor governo gouvernement graduation healthcare healthinsurance healthministry highcourt homeoffice
+hospital hospitals immigration immigrationoffice inlandrevenue interiorministry interpol judge judiciary justice
+justiceministry lawenforcement marshal mayor medicaid medicare military minister ministerio ministerium ministry
+ministryofhealth municipality nationalguard nationalpolice notary ombudsman parliament passport passportoffice
+passports pension pensions police policedepartment policia polizei postaladmin postalservice postoffice president
+primeminister prosecutor publichealth receita regierung registraroffice registrocivil republic residencepermit
+scholarship scholarships secretservice senate sheriff socialsecurity socialservices statedepartment stateoffice
+studentadmin studentloan studentloans studentoffice studentportal studentrecords studentservices supremecourt tax
+taxes taxoffice taxpayer taxrefund taxrefunds townhall transcripts treasury tribunal tuition unemployment unesco
+unicef unitednations universityadmin universityoffice vaccination veterans visa visas visaoffice voter voting
+welfare whitehouse worldbank worldhealth
+
+# 3. Banks, payment, sign-in, parcels: names used most to take people in
+adobe adyen afterpay airbnb alibaba alipay aliexpress allianz amazon amazonaws amazonpay americanexpress amex
+android anthropic apple applecare appleid applepay applesupport atandt aetna binance bitcoin bitwarden blackrock
+bankaustria bankofamerica bankofchina bankofengland barclaycard barclays bestbuy bbva bitstamp blockchain
+bluecross bnpparibas booking bradesco caixa caixabank capitalone cashapp chase chasebank chatgpt citibank
+citigroup cloudflare coinbase comcast commerzbank correos costco credem creditagricole creditsuisse cryptocom
+danskebank deutschebank deutschepost dhl dhlexpress digitalocean discord disney disneyplus docusign dropbox duolingo
+ebay ethereum etsy eurobank expedia facebook facebooklogin fedex fidelity garanti github gitlab gmail godaddy
+google googlepay googlesupport grammarly halifax hdfcbank hotmail hsbc icicibank icloud indiapost ing ingbank
+instagram intesasanpaolo intuit itau itunes jpmorgan kakaotalk klarna kraken lastpass ledger letsencrypt linkedin
+lloyds lloydsbank mastercard mcafee mercadolibre mercadopago metamask microsoft microsoft365 microsoftsupport
+monzo morganstanley natwest netflix nintendo nordea norton nubank office365 okta onedrive onepassword openai
+opensea outlook paypal paypalsupport paysafe paytm payoneer pinterest playstation postbank protonmail qiwi quickbooks
+rabobank raiffeisen reddit revolut robinhood roblox royalmail samsung santander sberbank schwab scotiabank
+sharepoint shopee shopify signal skype slack snapchat societegenerale sofi sparkasse spotify squarespace
+standardchartered steam steamcommunity stripe swedbank swissbank tdbank telegram tencent tesla tether tiktok
+tmobile tradingview trezor truist trustwallet twitch twitter uber ubs unicredit unionpay ups usbank usps
+vanguard venmo verizon verizonwireless vodafone volksbank walmart wechat wechatpay wellsfargo westernunion westpac
+whatsapp windows windowsupdate wise wordpress xbox yahoo youtube zelle zoom

@@ -75,6 +75,7 @@ ALLOWED: dict[str, str] = {
         POST /api/network/serve-cert
         GET /api/network/remote-access/status
         GET /api/network/remote-access/name
+        POST /api/network/remote-access/own-domain
         GET /api/network/remote-access/label/check
         POST /api/network/remote-access/publish
         POST /api/network/remote-access/handoff

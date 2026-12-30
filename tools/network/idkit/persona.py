@@ -12,7 +12,7 @@ Derivation is frozen (authority-model note ``b394e84c-b4a``)::
 
 Anchored on the stable ``genesis_id`` (the content hash of the genesis
 event), not the rotatable ``root_pub``: deterministic for a given person
-and organization, unlinkable across organizations.
+and organization, and a different key in each organization.
 """
 
 from __future__ import annotations
@@ -40,11 +40,10 @@ MACHINE_KEY_SALT = b"autonomy.identity.machine.v1"
 #: derive_machine_key above is the personal FLEET key: one identity per machine
 #: with NO organization axis, so the same machine presents the same public key
 #: to every org — correct for mutually-trusted fleet channels, WRONG as the
-#: identity a machine shows an untrusted relay, which could then correlate that
-#: machine across organizations. The serving key derives over BOTH the org
-#: genesis and the machine id (the same unlinkability shape derive_persona uses
-#: over the org axis, extended to also bind the machine), so each org gets a
-#: serving-machine identity that is unlinkable across orgs. Its own salt keeps
+#: identity a machine shows an untrusted relay under several organizations. The
+#: serving key derives over BOTH the org genesis and the machine id (the same
+#: shape derive_persona uses over the org axis, extended to also bind the
+#: machine), so a machine has a different serving key in each org. Its own salt keeps
 #: it cryptographically independent of both the persona and the fleet key.
 #: Changing it re-keys every serving machine.
 SERVING_MACHINE_KEY_SALT = b"autonomy.identity.serving-machine.v1"
@@ -194,9 +193,8 @@ def derive_serving_machine_key(
     serves under one organization. Unlike :func:`derive_machine_key` — the
     personal fleet key with no organization axis — this binds BOTH the org's
     ``genesis_id`` and the machine's ``machine_id``, so the same physical
-    machine shows a DIFFERENT, unrelated public key to each organization's
-    relay and cannot be correlated across organizations. It is the exact
-    unlinkability construction :func:`derive_persona` uses over the org axis,
+    machine shows a DIFFERENT public key to each organization's relay. It is
+    the exact construction :func:`derive_persona` uses over the org axis,
     extended to also carry the machine::
 
         HKDF-SHA256(personal_root_seed,

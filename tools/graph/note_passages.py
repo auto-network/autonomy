@@ -13,8 +13,8 @@ HTML, pictures, rules) is one block that is chosen whole.
 
 ``h`` is where a link leads: https, a path here, or /graph/ID for graph://ID.
 A table also has ``rows`` (each a list of cells, each spans; the first row is
-its head), code its ``text`` without the fence, a picture its ``image``
-{alt, src}: what is needed to show them, while they are still chosen whole.
+its head), code its ``text`` without the fence, a line of pictures its
+``images`` [{alt, src}], a line with a design's link its ``design`` {title, path}: what is needed to show them.
 
 ``start`` and ``end`` are UTF-16 code units, as a browser counts. Ids hold
 for one version of the note. Everything outside the sentences is blank space
@@ -32,6 +32,12 @@ _QUOTE = re.compile(r" {0,3}>[ \t]?")
 _QUOTE_LEAD = re.compile(r"(?: {0,3}>[ \t]*\r?\n)* {0,3}>[ \t]*")
 _TABLE_LINE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 _OTHER = re.compile(r" {0,3}(<[A-Za-z/!]|!\[[^\]]*\]\([^)]*\)[ \t]*$)")
+#: A line of nothing but the note's pictures: one is a picture, more are a gallery. A line that is only the
+#: link to a design or a deck shows that design. Each is a block of its own line.
+_A_PICTURE = r"!\[[^\]]*\]\(graph://[0-9a-f]{8}[0-9a-f-]*\)"
+_PICTURES_LINE = re.compile(rf" {{0,3}}(?:{_A_PICTURE}[ \t]*)+$")
+_DESIGN_LINE = re.compile(r" {0,3}\[([^\[\]]+)\]\((/(?:design|present)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                          r"(?:/\d+)?(?:\?machine=[\w-]+)?)\)[ \t]*$", re.I)
 _CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
 _LINK = re.compile(r"!?\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^()\s]*(?:\([^()]*\)[^()\s]*)*(?:\s+\"[^\"]*\")?\)")
 _PICTURE = re.compile(r"!\[([^\]]*)\]\(graph://([0-9a-f]{8}[0-9a-f-]*)\)")
@@ -76,6 +82,27 @@ def whole(blocks: list[dict], body: str, spot: tuple[int, int], after: str) -> t
     return None
 
 
+def check(body: str) -> tuple[list[str], list[str], list[str]]:
+    """What a writer should hear about the pictures and designs of *body*:
+    ``(attachment ids shown, design ids shown, what won't show as meant)``."""
+    pictures, designs, faults = [], [], []
+    for kind, _level, _marker, start, end in _blocks(body):
+        source = body[start:end]
+        if kind == "code":
+            continue
+        shown = _to_show(kind, source)
+        pictures += [p["src"].rpartition("/")[2] for p in shown.get("images", [])]
+        if "design" in shown:
+            designs.append(re.search(r"(?:design|present)/([0-9a-f-]{36})", shown["design"]["path"], re.I)[1])
+        if "images" in shown:
+            continue
+        for found in _ANY_PICTURE.findall(_CODE.sub("", source)):
+            slot = re.search(r"\((\{\d+\})\)", found)
+            faults.append(f"{slot[1]} has no file: attach it with --attach." if slot else
+                          f"{found[:60]} won't show as a picture: a picture is attached (graph://ID) and stands on a line with nothing but pictures.")
+    return pictures, designs, list(dict.fromkeys(faults))
+
+
 def _to_show(kind: str, source: str) -> dict:
     if kind == "table":
         lines = [line for line in source.splitlines() if line.strip()]
@@ -85,8 +112,14 @@ def _to_show(kind: str, source: str) -> dict:
         if _FENCE.match(lines[0]):
             lines = lines[1:-1] if len(lines) > 1 and _FENCE.match(lines[-1]) else lines[1:]
         return {"text": "\n".join(lines)}
-    picture = _PICTURE.fullmatch(source.strip()) if kind == "other" else None
-    return {"image": {"alt": picture[1], "src": f"/api/attachment/{picture[2]}"}} if picture else {}
+    if kind != "other":
+        return {}
+    design = _DESIGN_LINE.match(source)
+    if design:
+        return {"design": {"title": design[1].strip(), "path": design[2]}}
+    if not _PICTURES_LINE.match(source):
+        return {}
+    return {"images": [{"alt": alt, "src": f"/api/attachment/{ref}"} for alt, ref in _PICTURE.findall(source)]}
 
 
 def _cells(line: str) -> list[str]:
@@ -158,9 +191,12 @@ def _blocks(body: str) -> list[tuple]:
         """The end of line *last* without its trailing space."""
         return lines[last][0] + len(lines[last][1].rstrip())
 
+    def shows(text: str) -> bool:
+        return bool(_PICTURES_LINE.match(text) or _DESIGN_LINE.match(text))
+
     def opens(k: int) -> bool:
         text = lines[k][1]
-        return bool(_FENCE.match(text) or _HEADING.match(text) or _ITEM.match(text) or _RULE.match(text)
+        return bool(shows(text) or _FENCE.match(text) or _HEADING.match(text) or _ITEM.match(text) or _RULE.match(text)
                     or _QUOTE.match(text) or _OTHER.match(text))
 
     while i < len(lines):
@@ -193,9 +229,13 @@ def _blocks(body: str) -> list[tuple]:
                 i += 1
             out.append(("table", 0, "", offset, close(offset, i - 1)))
             continue
+        if shows(text):
+            out.append(("other", 0, "", offset, close(offset, i)))
+            i += 1
+            continue
         if _OTHER.match(text) or (text.startswith("    ") and not _ITEM.match(text)):
             code = text.startswith("    ")
-            while i < len(lines) and lines[i][1].strip() and (not code or lines[i][1].startswith("    ")):
+            while i < len(lines) and lines[i][1].strip() and not shows(lines[i][1]) and (not code or lines[i][1].startswith("    ")):
                 i += 1
             out.append(("code" if code else "other", 0, "", offset, close(offset, i - 1)))
             continue

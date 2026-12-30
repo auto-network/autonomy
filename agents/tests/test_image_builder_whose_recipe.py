@@ -8,52 +8,9 @@ from agents import image_builder, organization_trust
 from agents.workspace_settings import PROVISION_SET_ID, resolve_provision
 from tools.graph import org_ops, settings_ops
 from tools.graph.db import GraphDB
-from tools.network.fleet_sync.tests.test_org_channel_routing import Member
-from tools.network.fleet_sync.tests.test_own_entries_from_members import persons_two, pull
-from tools.network.fleet_sync.tests.test_signed_settings_boundary import _event_rows
-from tools.network.idkit import KeyPair
-from tools.network.ledger.projections import organization_content_domain_id
-from tools.network.ledger.tests.conftest import Sim
+from tools.network.fleet_sync.tests.test_ended_computer import ORG, Shed
+from tools.network.fleet_sync.tests.test_own_entries_from_members import pull
 from tools.network.settingskit import authority
-from tools.network.storagekit import storage_delegate_scopes
-
-ORG = "alpha"
-
-
-class Shed:
-    """Ann with two computers and Bob with one, in one organization."""
-
-    def __init__(self, tmp_path, monkeypatch):
-        self.patch, self.sim = monkeypatch, Sim()
-        self.ann, self.bob = KeyPair.generate(), KeyPair.generate()
-        scopes = storage_delegate_scopes(organization_content_domain_id(self.sim.genesis_id))
-        self.sim.role_define(self.sim.root, "member", scope_set=scopes, requires="self")
-        self.delegates = {}
-        for who in (self.ann, self.bob):
-            self.sim.claim(self.sim.invite(self.sim.root, "member", invite_key=who), who, who)
-            self.delegates[who.public_hex] = KeyPair.generate()
-            self.sim.delegate(who, self.delegates[who.public_hex], scopes, ttl=60_000)
-        members = [self.ann.public_hex, self.bob.public_hex]
-        self.home, self.lost = persons_two(tmp_path, "home", "lost", persona=self.ann, members=members)
-        self.friend = Member(tmp_path, "friend", self.bob, members)
-        for one in (self.home, self.lost, self.friend):
-            self.add(one, list(_event_rows(self.sim, None)))
-
-    def add(self, member, rows):
-        db = GraphDB(member.alpha)
-        try:
-            db.conn.executemany("INSERT INTO settings(id,set_id,schema_revision,key,payload,publication_state) VALUES(?,?,?,?,?,?)", rows)
-            db.conn.commit()
-        finally:
-            db.close()
-
-    def at(self, member, person):
-        """What runs next runs on *member*'s computer, as *person*."""
-        self.patch.setenv("AUTONOMY_ORGS_DIR", str(member.orgs_dir))
-        GraphDB.close_all_pooled(); authority.forget()
-        context = settings_ops.SigningContext(key=self.delegates[person.public_hex], terminal_persona=person.public_hex,
-                                              genesis_id=self.sim.genesis_id)
-        settings_ops.install_signer_provider(lambda org: context if org == ORG else None)
 
 
 @pytest.fixture

@@ -85,8 +85,11 @@ CONTAINER = "autonomy-hostsvc"
 #: The golden refresh's record (golden_refresh.STATE), in the same directory.
 GOLDEN_JSON = "golden.json"
 #: The dashboard modules the golden refresh's base phase imports
-#: (image_builder.build_base, auto-ioidh), copied into the image.
-AGENTS_INPUTS = ("agents/__init__.py", "agents/image_builder.py", "agents/workspace_settings.py")
+#: (image_builder.build_base, auto-ioidh) and those that they import, copied
+#: into the image. A host builds with the list of the version it runs, so an
+#: update that needs one more is built by hand once (the Dockerfile's head).
+AGENTS_INPUTS = ("agents/__init__.py", "agents/env_sources.py", "agents/image_build_run.py",
+                 "agents/image_builder.py", "agents/organization_trust.py", "agents/workspace_settings.py")
 #: What tools/fleet/hostsvc/Dockerfile copies (its COPY lines).
 HOSTSVC_INPUTS = ("tools/fleet/", "tools/dashboard/", "tools/network/", "tools/init/",
                   "tools/graph/", "tools/data_paths.py", "deploy/requirements.txt",

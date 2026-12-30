@@ -5,9 +5,11 @@ and the route and status."""
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -47,6 +49,27 @@ from tools.fleet.hostsvc.tests.test_session_api import FakeMeasures
 ])
 def test_the_change_set_decides_the_steps(changed, steps):
     assert software.actions(changed) == steps
+
+
+def test_the_image_holds_every_agents_module_that_image_builder_imports():
+    """The build runs ``import agents.image_builder`` in the image."""
+    root = Path(software.__file__).resolve().parents[3]
+    needed, open_ = {"agents/__init__.py"}, ["agents/image_builder.py"]
+    while open_:
+        name = open_.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        for node in ast.parse((root / name).read_text()).body:
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else \
+                [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)] \
+                if isinstance(node, ast.ImportFrom) and node.module else []
+            open_ += [path for path in (module.replace(".", "/") + ".py" for module in modules)
+                      if path.startswith("agents/") and (root / path).exists()]
+    assert needed == set(software.AGENTS_INPUTS)
+    dockerfile = (root / "tools/fleet/hostsvc/Dockerfile").read_text().replace("\\\n", " ")
+    copied = next(line for line in dockerfile.splitlines() if line.startswith("COPY agents/"))
+    assert set(copied.split()[1:-1]) == needed
 
 
 # ── the update on the host ────────────────────────────────────────────────

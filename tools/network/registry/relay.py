@@ -1001,7 +1001,7 @@ def _verify_tunnel_hello(
     if is_v2 or is_v3:
         # auto-e2ufw Option B (crypto ruling graph://a374b260-e4a): the
         # serving-domain machine_sig above is verified UNCONDITIONALLY. The
-        # allow-set is the secondary registration/unlinkability binding —
+        # allow-set is the secondary registration binding —
         # hard-enforced once the org has registered any serving key, and a
         # bounded transitional ACCEPT (logged, counted) for a not-yet-
         # backfilled org, whose persona is already authenticated by the
@@ -1090,6 +1090,19 @@ async def _close_quietly(ws: WebSocket, code: int, reason: str = "") -> None:
             await ws.close(code=code, reason=reason)
         else:
             await ws.close(code=code)
+
+
+#: Longer than a connector takes for its proof before it says hello
+#: (relaykit/connector.py HANDSHAKE_TIMEOUT_S).
+TUNNEL_HELLO_TIMEOUT_S = 60.0
+#: How long the goodbye to a line may take.
+CLOSE_TIMEOUT_S = 10.0
+_closing: set = set()
+
+
+async def _close_within(ws: WebSocket, code: int, reason: str = "") -> None:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(_close_quietly(ws, code, reason), CLOSE_TIMEOUT_S)
 
 
 # -- auto-0zdky: serving hostname ownership + live leases ------------------
@@ -1184,9 +1197,9 @@ def validate_org_zone(zone: str, *, allow_managed: bool = False) -> str:
         raise ZoneValidationError("a delegated zone needs at least three labels")
     if any(_ZONE_LABEL_RE.match(label) is None for label in labels):
         raise ZoneValidationError("zone carries a malformed label")
-    if zone == SERVE_BASE_DOMAIN or zone.endswith("." + SERVE_BASE_DOMAIN) \
-            or zone == "auto.network" or zone.endswith(".auto.network"):
-        raise ZoneValidationError("zone must be outside auto.network")
+    from .domains import is_platform_name
+    if is_platform_name(zone):
+        raise ZoneValidationError("zone must be outside the network's own domains")
     return zone
 
 
@@ -2254,8 +2267,10 @@ def _adds_a_row(tunnel: "Tunnel", op: object, args: object, store: RegistryStore
         row = store.get_serve_zone(args["zone"]) if isinstance(args.get("zone"), str) else None
         return row is None or row["org_uuid"] != tunnel.org
     if op == "serve.name.claim":
-        return all((name, owner) != (args.get("name"), tunnel.org)
-                   for name, owner, _state in store.names_given())
+        from .names import BASE_DOMAIN, domain_of
+        asked = domain_of(args.get("name"), args.get("under", BASE_DOMAIN))
+        return all((domain, owner) != (asked, tunnel.org)
+                   for domain, owner, _state in store.names_given())
     return False
 
 
@@ -2285,7 +2300,8 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
                   store: RegistryStore, now: int,
                   host_routes: "HostRoutes | None" = None) -> dict:
     """serve.name.check / serve.name.claim: a person asks for a name of their
-    own (names.py). serve.name.give-back: the name of a set-up that was never
+    own (names.py), *under* one of the endings we give names under; without
+    that it's the first. serve.name.give-back: the name of a set-up that was never
     finished; without a ticket it's only asked. Whose a name is or becomes is
     the connection's own organization, which the request can't name. For people only: an organization has many
     members, and any of them could use up its one name."""
@@ -2293,7 +2309,10 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
 
     if CAP_HOST_LEASE not in tunnel.caps or not names.is_person(tunnel.org):
         raise _CtrlError("not-authorized")
-    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket"}:
+    if not isinstance(args, dict) or not {"name"} <= set(args) <= {"name", "ticket", "under"}:
+        raise _CtrlError("bad-request")
+    under = args.get("under", names.BASE_DOMAIN)
+    if under not in names.NAME_DOMAINS:
         raise _CtrlError("bad-request")
     ticket = names.ticket_mark(args["ticket"]) if "ticket" in args else None
     if "ticket" in args and ticket is None:
@@ -2301,31 +2320,31 @@ def _ctrl_name_op(tunnel: "Tunnel", op: str, args: dict,
     if not _may_ask(tunnel, "name_asks", names.ASKS_PER_SECOND, names.ASKS_BURST):
         raise _CtrlError("too-fast")
     name = args["name"]
+    asked = names.domain_of(name, under) if isinstance(name, str) else ""
     if op == "serve.name.give-back":
         # Without a ticket it only says whether it could be.
         why, ended = store.give_name_back(
-            names.domain_of(name) if isinstance(name, str) else "", org=tunnel.org,
-            ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
+            asked, org=tunnel.org, ticket=ticket, claimed_after=now - names.GIVE_BACK_S, now=now)
         for reservation in ended if host_routes is not None else ():
             host_routes.forget(reservation)
         return {"name": name, "can": why is None, "why": why,
                 "given_back": why is None and ticket is not None}
     kept = {"ticket": ticket, "kept_since": now - names.KEPT_S}
-    given = store.names_given(
-        asked=names.domain_of(name) if isinstance(name, str) else "", **kept)
-    mine = next((n for n, owner, state in given
-                 if owner == tunnel.org and state != names.GIVEN_BACK), None)
+    given = store.names_given(asked=asked, **kept)
+    mine = names.held(tunnel.org, given, under)
     if op == "serve.name.check":
-        why = names.refusal(name, tunnel.org, given)
+        why = names.refusal(name, tunnel.org, given, under)
     else:
-        why = names.own_rule(name) if name != mine else None
+        why = names.own_rule(name, under) if asked != mine else None
         if why is None:
             why = store.claim_name(
-                names.domain_of(name), org=tunnel.org, now=now, **kept,
-                refusal=lambda current: names.refusal(name, tunnel.org, current))
-            mine = name if why is None else mine
-    return {"name": name, "free": why is None, "why": why, "mine": mine,
-            "zone": names.domain_of(name) if why is None else None}
+                asked, org=tunnel.org, now=now, **kept,
+                refusal=lambda current: names.refusal(name, tunnel.org, current, under))
+            mine = asked if why is None else mine
+    label, _, ending = (mine or "").partition(".")
+    return {"name": name, "free": why is None, "why": why, "mine": label or None,
+            "mine_under": ending or None, "zone": asked if why is None else None,
+            "endings": list(names.NAME_DOMAINS)}
 
 
 async def _handle_ctrl_frame(tunnel: "Tunnel", payload: bytes,
@@ -2500,7 +2519,10 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
     """Handle one dashboard tunnel connection for its whole lifetime."""
     await websocket.accept()
     try:
-        raw_hello = await websocket.receive_text()
+        raw_hello = await asyncio.wait_for(websocket.receive_text(), TUNNEL_HELLO_TIMEOUT_S)
+    except TimeoutError:
+        await _close_within(websocket, CLOSE_UNAUTHENTICATED, "no hello")
+        return
     except (WebSocketDisconnect, KeyError, RuntimeError):
         return
     try:
@@ -2556,7 +2578,10 @@ async def tunnel_endpoint(websocket: WebSocket, org: str, hub: TunnelHub,
         # leases fail closed immediately — never silently migrated.
         if host_routes is not None:
             host_routes.drop_connection(replaced)
-        await _close_quietly(replaced.ws, CLOSE_REPLACED)
+        # Beside the answer, not before it: the old line may be a dead one.
+        closing = asyncio.create_task(_close_within(replaced.ws, CLOSE_REPLACED))
+        _closing.add(closing)
+        closing.add_done_callback(_closing.discard)
     # Every accepted hello is v2 or v3 now, so the reply always carries the
     # negotiated capabilities; there is no versionless branch left.
     await websocket.send_json({

@@ -81,29 +81,48 @@ def pass_over(store=None) -> bool:
     return True
 
 
+def _is_for(code: str, asked) -> bool:
+    """Whether the request *asked* came from *code*. One that can't be read
+    counts as the same: it is no reason to leave a request."""
+    from tools.network import fleet_invite
+
+    try:
+        return fleet_invite.decode(code).invite_id == asked.invite.invite_id
+    except fleet_invite.FleetInviteError:
+        return True
+
+
 def waiting(store=None) -> str | None:
     """The code this computer still has to use, or None: there is none, it was
-    asked already, it was passed over, or somebody is here."""
-    from tools.network import machine_boot
+    asked already, it was passed over, or somebody is here. An unanswered
+    request of an earlier code doesn't stand in the way of a new one."""
+    from tools.network import fleet_tunnel_server, machine_boot
     from tools.network.fleet_enrollment_client import FleetJoinStateStore
 
     code = given()
     if not code or machine_boot.has_identity() or passed_over(code):
         return None
     store = store or FleetJoinStateStore()
-    return code if store.latest_any() is None and not somebody_here(store) else None
+    if fleet_tunnel_server._personal_root_pub() is not None:
+        return None
+    asked = store.latest_any()
+    if asked is not None and (store.load_delivery(asked.request_id) is not None or _is_for(code, asked)):
+        return None
+    return code
 
 
 async def ask(code: str, client) -> dict:
     """Send the request the code is for. ``{status: pending, code,
     request_id_prefix}``, or why not: ``unreadable``, ``expired`` (by its own
     date, or because the other computer says so), ``unknown`` (withdrawn, or
-    not known just now: that can't be told apart), or ``unreachable`` with *where*, the relay's name when it is the relay that
-    doesn't answer. Never raises."""
+    not known just now: that can't be told apart), ``mismatch`` (the answer is
+    another person's), or ``unreachable`` with *where*, the relay's name when
+    it is the relay that doesn't answer. Never raises."""
     import httpx
 
     from tools.network import fleet_invite
-    from tools.network.fleet_enrollment_client import FleetInvitationExpired, FleetInvitationUnknown
+    from tools.network.fleet_enrollment_client import (
+        FleetInvitationExpired, FleetInvitationMismatch, FleetInvitationUnknown)
 
     try:
         invite = fleet_invite.decode(clean(code))
@@ -117,6 +136,9 @@ async def ask(code: str, client) -> dict:
     except FleetInvitationUnknown as exc:
         logger.info("install code: %s", exc)
         return {"status": "unknown"}
+    except FleetInvitationMismatch as exc:
+        logger.warning("install code: %s", exc)
+        return {"status": "mismatch"}
     except httpx.TransportError as exc:
         logger.info("install code: the relay doesn't answer: %s", exc)
         host = urlsplit(invite.rendezvous).hostname or ""

@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from tools.network.registry.domains import is_managed_domain
+from tools.network.registry.domains import is_managed_domain, is_platform_name
 
 from .registry import (
     SchemaValidationError,
@@ -50,8 +50,8 @@ def validate_zone_value(value: Any) -> str:
         raise SchemaValidationError("a delegated zone needs at least three labels")
     if any(_ZONE_LABEL_RE.fullmatch(label) is None for label in labels):
         raise SchemaValidationError("zone carries a malformed label")
-    if (zone == "auto.network" or zone.endswith(".auto.network")) and not is_managed_domain(zone):
-        raise SchemaValidationError("zone must be outside auto.network")
+    if is_platform_name(zone) and not is_managed_domain(zone):
+        raise SchemaValidationError("zone must be outside the network's own domains")
     return zone
 
 

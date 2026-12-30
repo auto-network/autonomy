@@ -2228,6 +2228,29 @@ def _note_body(db, source_id: str, version: int | None = None) -> tuple[str, int
     return row["content"], version
 
 
+def _show_warnings(db, content: str) -> list[str]:
+    """What the writer of a note should mend: a picture or a design it names
+    that isn't there, or a line that won't show as meant. Never raises: the
+    note is saved by now, and saying so matters more than a warning."""
+    try:
+        pictures, designs, faults = note_passages.check(content)
+        for ref in pictures:
+            if not db.conn.execute("SELECT 1 FROM attachments WHERE id LIKE ? LIMIT 1", (ref + "%",)).fetchone():
+                faults.append(f"There is no picture graph://{ref} in this organization.")
+        if designs:
+            from agents import design_db
+            conn = design_db._get_conn()
+            try:
+                faults += [f"There is no design {ref} on this computer." for ref in designs
+                           if not conn.execute("SELECT 1 FROM designs WHERE id = ?1 OR design_id = ?1 LIMIT 1", (ref,)).fetchone()]
+            finally:
+                conn.close()
+        return faults
+    except Exception:  # noqa: BLE001
+        logger.warning("graph note: saved, its pictures and designs not checked", exc_info=True)
+        return []
+
+
 def note_document(source_id: str, *, org: str | None = None) -> dict | None:
     """A plain note as something to read and point at: its sentences with
     their places in the source (:mod:`note_passages`), and the suggestions
@@ -3832,6 +3855,7 @@ def create_note(
             ))
 
         db.commit()
+        warnings = _show_warnings(db, content)
     finally:
         db.close()
 
@@ -3848,6 +3872,7 @@ def create_note(
         "content": content,
         "attachments": att_records,
         "rich_content": is_rich,
+        "warnings": warnings,
         "auto_provenance": (
             {"source_id": auto_provenance_source_id, "turn": auto_provenance_turn}
             if auto_provenance_source_id and auto_provenance_turn else None
@@ -4213,6 +4238,7 @@ def update_note(
         if before_commit is not None:
             before_commit(db, next_version)
         db.commit()
+        warnings = _show_warnings(db, content) if has_body_change else []
     finally:
         db.close()
 
@@ -4228,6 +4254,7 @@ def update_note(
         "integrated": integrated,
         "not_found_comments": not_found,
         "rich_content": is_rich,
+        "warnings": warnings,
         "attachments": att_records,
         "title": title,
         "short_description": short_description,

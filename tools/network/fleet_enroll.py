@@ -178,8 +178,9 @@ def verification_code(request: EnrollmentRequest) -> str:
     """Return the shared SAS rendered on the old and new dashboards.
 
     It covers the complete public request rather than only the machine id, so the
-    operator's comparison binds the fleet anchor and invitation correlation as
-    well as the exact joining channel's challenge.
+    operator's comparison binds the fleet anchor and invitation correlation. The
+    channel isn't in it: whom the joiner talks to is checked against the
+    invitation (fleet_enrollment_client._verify_envelope).
     """
     body = canonical_json({
         "v": FLEET_ENROLL_VERSION,

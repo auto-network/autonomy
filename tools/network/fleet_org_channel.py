@@ -34,6 +34,9 @@ checkpoints exist for the registry, which holds none.
 - A hello under this computer's OWN persona is refused, whichever side it
   comes from: a person's computers reach each other by the personal route,
   which asks their roster every time.
+- A computer its member has removed is refused (``ended``: the rows their
+  persona signed, autonomy.org.ended-computer), and let go within seconds
+  when that row arrives while it is connected.
 - Admission is mutual: the server answers with the same fields for its own
   persona plus ``client_machine_pub``. Every check fails with a typed
   HandshakeError naming the check.
@@ -60,6 +63,8 @@ from tools.network import clock
 ORG_HANDSHAKE_VERSION = 2
 ORG_HANDSHAKE_DOMAIN = b"autonomy.network.fleet-org-channel.handshake.v2\n"
 ORG_SYNC_SCOPE = "fleet:sync"
+#: How often a standing connection's computer is looked up among the removed.
+ENDED_RECHECK_S = 5.0
 #: Close code for a peer whose persona is not a member in this node's own
 #: ledger (the registry's CLOSE_MEMBERSHIP_STALE, tools/network/registry/relay.py).
 CLOSE_MEMBERSHIP_STALE = 4417
@@ -225,6 +230,7 @@ class OrgFleetAuthenticator:
         ledger_members: Callable[[], Iterable[str] | None],
         now: Callable[[], float] = time.time,
         advertised_addresses: Callable[[], Sequence[str]] | None = None,
+        ended: Callable[[str, str], bool] | None = None,
     ) -> None:
         if not isinstance(org, str) or not org:
             raise HandshakeError("org must be a non-empty string")
@@ -234,6 +240,12 @@ class OrgFleetAuthenticator:
         self.persona_cert = persona_cert
         self.persona_pub = str(persona_cert.subject.id)
         self._ledger_members = ledger_members
+        #: ``ended(machine_pub, persona_pub)``: whether that member has removed
+        #: that computer of theirs (autonomy.org.ended-computer). Asked at the
+        #: hello, and again while a connection stands, every ENDED_RECHECK_S
+        #: (:meth:`authorize`). One that cannot answer refuses.
+        self._ended = ended
+        self._ended_asked: dict[str, float] = {}
         #: This machine's dialable addresses, introduced in its client hello.
         self._advertised = advertised_addresses
         self._now = now
@@ -276,6 +288,13 @@ class OrgFleetAuthenticator:
                 f"{what} ts outside ±{clock.MAX_CLOCK_SKEW}s freshness window"
             )
         self._require_current_member(persona_pub, what)
+        if self._ended is not None:
+            try:
+                ended = self._ended(data["machine_pub"], persona_pub)
+            except Exception as exc:  # noqa: BLE001 -- unknown is no admission
+                raise HandshakeError(f"{what}: whether this computer was removed can't be read: {exc}") from exc
+            if ended:
+                raise HandshakeError(f"{what} is from a computer its member has removed")
         return persona_pub
 
     def _require_current_member(self, persona_pub: str, what: str) -> None:
@@ -495,9 +514,24 @@ class OrgFleetAuthenticator:
         sites dispatch to the personal fleet's roster check): the peer must
         have been admitted by a hello on this endpoint. Membership was
         decided at that hello; nothing here reads the ledger (operator
-        decision 2, 2026-11-23)."""
-        if machine_pub not in self._admitted:
+        decision 2, 2026-11-23). A computer its member removes meanwhile is
+        let go within ENDED_RECHECK_S."""
+        peer = self._admitted.get(machine_pub)
+        if peer is None:
             raise HandshakeError("machine is not admitted to this organization's scope")
+        if self._ended is None:
+            return
+        # A clock set back doesn't put the question off.
+        if 0 <= self._now() - self._ended_asked.get(machine_pub, float("-inf")) < ENDED_RECHECK_S:
+            return
+        try:
+            ended = self._ended(machine_pub, peer.persona_pub)
+        except Exception as exc:  # noqa: BLE001 -- unknown is no admission
+            raise HandshakeError(f"whether this computer was removed can't be read: {exc}") from exc
+        self._ended_asked[machine_pub] = self._now()
+        if ended:
+            self._admitted.pop(machine_pub, None)
+            raise HandshakeError("this computer's member has removed it")
 
     def admitted_addresses(self) -> dict[str, tuple[str, ...]]:
         """machine_pub -> addresses for every admitted peer that introduced

@@ -308,9 +308,9 @@
       "code": [
         "tools/dashboard/network_routes.py:post_sealed_org_key"
       ],
-      "description": "The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row does not replicate, so a joiner never holds it.",
+      "description": "The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row is @own_computers_only, so it goes to no other member; a joiner never holds it.",
       "home": "the actor's machine",
-      "store": "NETWORK_ORG_KEY_SET_ID Setting (not replicated)"
+      "store": "NETWORK_ORG_KEY_SET_ID Setting (@own_computers_only \u2014 goes to no other member)"
     },
     "serve_cert": {
       "code": [
@@ -1088,7 +1088,7 @@
       "descriptor": {
         "bound": "The host role's scopes in the organization's fold.",
         "live": "Yes \u2014 its records must reach honest nodes.",
-        "reaches": "The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input keeps a host's keys unlinkable across organizations.",
+        "reaches": "The host's membership in one organization: it is the key an administrator invites, and it signs the host's member.claim. The genesis_id input gives a host a different key in each organization.",
         "revoke": "Removal of the host from the organization's ledger.",
         "snapshot": "Authority to act as the host member until it is removed."
       },
@@ -1230,7 +1230,7 @@
       "descriptor": {
         "bound": "The one act; the fold rejects everything else.",
         "live": "Yes \u2014 the rekey event must reach the ledger fold.",
-        "reaches": "Exactly one act: the recovery-authorized door of member.rekey. The genesis_id in the derivation keeps an identical printed code from linking personas across organizations.",
+        "reaches": "Exactly one act: the recovery-authorized door of member.rekey. With the genesis_id in the derivation, one printed code gives a different key in each organization.",
         "revoke": "Enrolled at member.claim; changing it requires the current member recovery key or the org root. No event adds one after member.claim.",
         "snapshot": "Nothing \u2014 no plaintext, no content, no authority beyond the one door."
       },
@@ -1404,7 +1404,7 @@
         "bound": "The ceremony.",
         "live": "Yes \u2014 its signatures must reach the ledger and the registry.",
         "reaches": "The organization's declared recovery factor. Its public half is in the ledger genesis (recovery.recovery_pub) and at the registry, and it co-signs every org-root rotation (recovery_continuity) and the registry rebind.",
-        "revoke": "A dual-signed org-root rotation that declares a new recovery key.",
+        "revoke": "By design, a dual-signed org-root rotation that declares a new recovery key.",
         "snapshot": "Nothing; it signs and never decrypts."
       },
       "group": "org-authority",
@@ -1434,7 +1434,7 @@
         "bound": "The ceremony.",
         "live": "Yes \u2014 it must reach the ledger or registry to be used.",
         "reaches": "Genesis, key rotation, serve-certificate minting, registration, and rebind. It is not a domain principal: it holds no KEM credential and receives no capability grants.",
-        "revoke": "Org-vouch or dual-signed org-root rotation; both are ceremonies.",
+        "revoke": "By design, org-vouch or dual-signed org-root rotation; both are ceremonies.",
         "snapshot": "No content."
       },
       "group": "org-authority",
@@ -1633,7 +1633,7 @@
         "bound": "The personal store.",
         "live": "Yes \u2014 rows must reach the operator's other machines.",
         "reaches": "Persona-required Settings writes in the personal store (replacing an existing secured secret, any change to access).",
-        "revoke": "Personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.",
+        "revoke": "By design, personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.",
         "snapshot": "Authority to sign those writes until the personal root rotates."
       },
       "group": "org-authority",
@@ -1662,8 +1662,8 @@
       "descriptor": {
         "bound": "The persona's membership.",
         "live": "Yes \u2014 records must reach honest nodes.",
-        "reaches": "Authorship of the persona's ledger events and key-control records in one organization. The genesis_id input keeps personas unlinkable across organizations.",
-        "revoke": "member.rekey moves the persona to a new key.",
+        "reaches": "Authorship of the persona's ledger events and key-control records in one organization. With the genesis_id input, a person has a different key in each organization.",
+        "revoke": "By design, member.rekey moves the persona to a new key.",
         "snapshot": "Authority to sign as the persona until rekeyed away."
       },
       "group": "org-authority",
@@ -1688,7 +1688,7 @@
         "bound": "None.",
         "live": "No.",
         "reaches": "Every purpose key ever derivable from it, and every vault policy class through each class's root-anchor wrap. Root authority reconstitutes the whole identity.",
-        "revoke": "None. The remedy is personal-root rotation, which requires the old root, the new root, and the enrolled recovery key (make_rotation in tools/network/idkit/root_rotation.py).",
+        "revoke": "None. The remedy by design is personal-root rotation, which requires the old root, the new root, and the enrolled recovery key (make_rotation in tools/network/idkit/root_rotation.py).",
         "snapshot": "Total and unbounded, across every organization."
       },
       "group": "identity-armor",
@@ -1945,7 +1945,7 @@
         "bound": "None.",
         "live": "No.",
         "reaches": "Three domain-separated derivations, none reaching another: the armor recovery slot recipient, the recovery signing key, and the per-organization member recovery keys. The armor recipient opens the matching recovery slot, restoring personal-root authority.",
-        "revoke": "Replacement with the code in hand runs replace_recovery_slot (tools/network/idkit/root_factor_policy.py). Regeneration with the code lost is the witnessed succession window: declaration, blocking alert, cancellation or veto, completion after the window.",
+        "revoke": "By design, replacement with the code in hand runs replace_recovery_slot (tools/network/idkit/root_factor_policy.py). Regeneration with the code lost is the witnessed succession window: declaration, blocking alert, cancellation or veto, completion after the window.",
         "snapshot": "With the matching encrypted recovery record, restores the personal root and its downstream authority. This is the intentional master recovery capability, independent of the normal factor policy."
       },
       "group": "recovery",
@@ -1973,7 +1973,7 @@
         "bound": "The acts it co-signs.",
         "live": "Yes \u2014 its signatures must reach a verifier.",
         "reaches": "The recovery co-signature on personal-root rotation and on recovery-code succession declarations.",
-        "revoke": "Recovery-code succession (the witnessed window).",
+        "revoke": "By design, recovery-code succession (the witnessed window).",
         "snapshot": "Nothing; it signs and never decrypts."
       },
       "group": "recovery",
@@ -3181,6 +3181,7 @@
           "rotation record"
         ]
       },
+      "notes": "The rule is built; no dashboard page or route writes this event.",
       "preconditions": [
         "Under recovery policy recovery-key, the declared recovery key co-signs the exact transition.",
         "The new key proves control through the continuity signature."
@@ -3325,6 +3326,7 @@
           "implicit revoke of the departed key on the recovery door"
         ]
       },
+      "notes": "The rule is built; no dashboard page or route writes this event.",
       "preconditions": [
         "The cited old key must be the persona's current key.",
         "A revoked key cannot self-authorize its own rekey.",
@@ -3985,7 +3987,7 @@
           "succession record"
         ]
       },
-      "notes": "A local verification has no relying party (crib section 0: the owner rewriting their own store is a feature); the load-bearing checks are the registry rebind gate (tools/network/registry/app.py, which resolves the pinned recovery key server-side) and the fleet's root-signed RosterEntry acceptance (tools/network/fleet_roster.py).",
+      "notes": "A local verification has no relying party (crib section 0: the owner rewriting their own store is a feature); the load-bearing checks are the registry rebind gate (tools/network/registry/app.py, which resolves the pinned recovery key server-side) and the fleet's root-signed RosterEntry acceptance (tools/network/fleet_roster.py). The operation is built; no dashboard page or route calls it.",
       "preconditions": [
         "Three signatures \u2014 old root, enrolled recovery key, and new root. The succession convinces its relying parties, not the local machine - the fleet accepts a successor only against root-signed RosterEntry material, and the auto.network registry rebinds only for a request signed by the recovery key it pinned at enrollment, at once when the current root co-signs the exact transition, otherwise as a pending rebind it announces and completes after a 7-day window unless the current root cancels it (auto-4zwwg)."
       ],

@@ -27,6 +27,9 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   if(reachMode==='autonomy'){
     onboardToOrganization('alice',{name:'Alice',password:alicePassword,stopAtReach:true},aliceStep);
     withStep('alice','choose autonomy reach',()=>click('alice','[data-testid="welcome-reach-autonomy"]'));
+    withStep('alice','choose a free address',()=>click('alice','[data-testid="welcome-home-kind-continue"]'));
+    // With more than one domain the next screen asks which; the first will do.
+    withStep('alice','choose a domain',()=>js('alice',`(async()=>{for(let i=0;i<200;i++){const d=document.querySelector('[data-testid="welcome-home-domains"] button');if(d){d.click();return true;}if(document.querySelector('[data-testid="welcome-reach-name"]'))return true;await new Promise(r=>setTimeout(r,50));}throw new Error('UI timeout: a domain or a name');})()`));
     withStep('alice','publish on the autonomy network',()=>action('alice','[data-testid="welcome-reach-submit"]',{},'[data-testid="welcome-reach-progress"]','[data-testid="welcome-reach-error"]',30000));
     // The product polls its own status and stops (Check again appears) on a
     // failed certificate, on the advertised route, or on the live origin. One
@@ -56,7 +59,7 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   withStep('alice','submit org name',()=>action('alice','#create-org-submit',{'#create-org-name':'Simulation Organization'},'.or-in-bare','#create-org-error'));
   // A connected organization closes its screen at once and the set-up moves
   // on to Software updates; only a failed registration stays, saying so.
-  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"]','#create-org-error',30000));
+  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':alicePassword},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"], [data-testid="welcome-steps-continue"]','#create-org-error',30000));
   // Alice chose "This computer only" and said yes to nothing: the organization
   // is founded on her machine alone (auto-za800) and no failure is shown.
   withStep('alice','organization founded, no failure shown',()=>{const failed=js('alice',`(()=>{const e=document.querySelector('[data-testid="create-org-unregistered"]');return e&&e.getClientRects().length?e.textContent.trim():''})()`);if(failed)throw new Error('creating the organization reported a failure: '+failed);});
@@ -68,24 +71,8 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
   });
   withStep('alice','save organization-created-and-founded',()=>save('alice','organization-created-and-founded',browser('alice','snapshot','-i')));
   if(onboardingOnly){
-    withStep('alice','finish onboarding',()=>waitFor('alice','[data-testid="welcome-open-workspace"]','#create-org-error'));
+    withStep('alice','finish the set-up without a session',()=>finishSetup('alice'));
     withStep('alice','save onboarding-complete',()=>save('alice','onboarding-complete',browser('alice','snapshot','-i')));
-    // Step 3 starts the first session in Getting Started and lands on it
-    // (design of record graph://5f2f5a49-00d v11 §10.6).
-    withStep('alice','go to your workspace',()=>browser('alice','click','[data-testid="welcome-open-workspace"]'));
-    // The click navigates; the browser tool waits for the URL change itself
-    // (no in-page wait survives a navigation, and the harness record allows
-    // no polling loop). A refusal shows on the welcome page instead.
-    withStep('alice','first session page',()=>{
-      try{browser('alice','wait','--url','**/session/**');}
-      catch(error){
-        const refusal=js('alice',`(()=>{const e=document.querySelector('[data-testid="welcome-start-error"]');return e&&e.textContent.trim()||'';})()`);
-        throw new Error(refusal||String(error));
-      }
-      return waitFor('alice','[data-testid="session-header"]','.sv-error, [data-testid="session-error"]',20000);});
-    withStep('alice','save getting-started-session',()=>save('alice','getting-started-session',{
-      snapshot:browser('alice','snapshot','-i'),
-      session:js('alice',`(async()=>{const name=location.pathname.split('/').pop();const s=await (await fetch('/api/session/'+name)).json();return {path:location.pathname,tmux_name:name,project:s.project||s.session&&s.session.project||null,startup_state:s.startup_state||s.session&&s.session.startup_state||null,raw:JSON.stringify(s).slice(0,600)};})()`)}));
     evidence.status='passed';
   }else{
     withStep('alice','finish the set-up without a session',()=>finishSetup('alice'));
@@ -120,7 +107,9 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     // The welcome rail renders inside the dashboard shell after its fragment
     // loads; observe the control before operating it.
     withStep('bob','wait welcome join',()=>waitFor('bob','[data-testid="welcome-join"]','#onboarding-error, .mem-error'));
-    withStep('bob','open invite input',()=>browser('bob','click','[data-testid="welcome-join"]'));
+    // Clicked on the element: the browser tool clicks a place, and here that
+    // place has been "Just me for now" while the page was still settling.
+    withStep('bob','open invite input',()=>click('bob','[data-testid="welcome-join"]'));
     withStep('bob','wait invite input',()=>waitFor('bob','[data-testid="invite-input"]','#paste-hint'));
     withStep('bob','submit invite code',()=>action('bob','[data-testid="invite-next"]',{'[data-testid="invite-input"]':invitation},'[data-testid="invite-accept"]','#paste-hint'));
     withStep('bob','save invitation-previewed',()=>save('bob','invitation-previewed',browser('bob','snapshot','-i')));
@@ -145,8 +134,24 @@ createWorkflow({orgVault,scope:onboardingOnly?'identity-and-organization-onboard
     // setting this machine up for the organization: the sign-in phases scoped
     // to the joined organization mint its org keys here, not at a later
     // sign-in. The set-up line reports the product's own verdict.
+    // The page says nothing when the set-up of this machine succeeds, so its
+    // requests are counted: they have begun, and none is left open.
+    withStep('bob','watch the set-up requests',()=>js('bob',`(()=>{
+      const real=window.fetch,seen=window.__setup={prepared:false,open:0,quietSince:Date.now()};
+      window.fetch=function(input,init){
+        if(String(input&&input.url||input).includes('/api/identity/unlock/preparation'))seen.prepared=true;
+        seen.open++;
+        return real.call(window,input,init).finally(()=>{seen.open--;seen.quietSince=Date.now();});};
+      return true;})()`));
     withStep('bob','done screen',()=>action('bob','.or-ok',{'.or-in-bare':bobPassword},'#done-block:not(.hidden)','#accept-hint'));
-    withStep('bob','wait machine set up',()=>waitValue('bob','#setup-line','This machine is set up for Simulation Organization: it can sync with the organization now.','textContent',30000));
+    withStep('bob','wait machine set up',()=>js('bob',`(async()=>{
+      const end=Date.now()+25000,seen=window.__setup;
+      while(!(seen.prepared&&!seen.open&&Date.now()-seen.quietSince>2000)){
+        if(Date.now()>end)throw new Error('UI timeout: the set-up of this machine did not finish');
+        await new Promise(r=>setTimeout(r,100));}
+      const line=document.querySelector('#setup-line').textContent.trim();
+      if(line||!document.querySelector('#finish-now-row').classList.contains('hidden'))throw new Error('this machine was not set up: '+line);
+      return true;})()`));
     withStep('bob','save invitation-complete',()=>save('bob','invitation-complete',browser('bob','snapshot','-i')));
 
     // ---- After admission (punch list 34–35): Bob's organization must be usable

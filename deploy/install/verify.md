@@ -5,7 +5,13 @@ temporary clone of the source the node was built from, and remove it when
 done, so no checkout is left behind (`src="$(mktemp -d)" && git clone -q
 https://github.com/auto-network/autonomy.git "$src" && cd "$src"`, then `cd && rm -rf "$src"`); show
 the output, not this file. If a receipt fails, that's a finding — report it
-instead of the claim.
+instead of the claim. They need `git` and Python 3; the first one also `pytest`.
+
+The dashboard's address on this machine, whatever its port:
+
+```bash
+D="https://$(docker port autonomy-dashboard-1 8080 | head -1 | sed 's/^0\.0\.0\.0/localhost/')"
+```
 
 ## No CDN at runtime
 
@@ -14,8 +20,8 @@ contact a third-party origin.
 
 ```bash
 python3 -m pytest tools/dashboard/tests/test_no_cdn_dependencies.py -q
-curl -sk https://localhost:8080 | grep -i "content-security-policy" -A1 || \
-  curl -skI https://localhost:8080 | grep -i content-security
+curl -sk "$D" | grep -i "content-security-policy" -A1 || \
+  curl -skI "$D" | grep -i content-security
 ls tools/dashboard/static/vendor/
 ```
 
@@ -49,11 +55,13 @@ mirror-overridable; the session images fetch each assistant from its maker.
 ## The image is signed; a tampered image is refused
 
 **Claim:** the published image verifies against the project key; mutable
-references are refused outright.
+references are refused outright. Only for an installation from a release (Path B):
+one from the source built its image itself, and nobody signed it. It needs
+[`cosign`](https://github.com/sigstore/cosign/releases).
 
 ```bash
 ./deploy/verify-image.sh "some-repo/image:latest"     # exits 2: refuses mutable refs
-./deploy/verify-image.sh "$AUTONOMY_IMAGE"            # image@sha256:... verifies or fails
+./deploy/verify-image.sh "$(docker inspect -f '{{.Config.Image}}' autonomy-dashboard-1)"   # image@sha256:... verifies or fails
 ```
 
 ## One volume is the whole deployment

@@ -23,8 +23,20 @@ def test_nothing_is_said_where_the_code_is_used_or_there_is_none(person):
     person(None)
     assert unused_code.note(code) is None                               # nobody here yet
     person(root.public_hex)
-    assert unused_code.note(code) is None and unused_code.note(None) is None and unused_code.note("") is None
-    assert unused_code.note("AUTONOMY_FLEET_INVITE=" + code) is None    # the installation of the same person, run again
+    assert unused_code.note(None) is None and unused_code.note("") is None
+
+
+def test_one_of_the_same_persons_computers_says_what_to_do_if_it_was_removed(person):
+    """Run again or removed elsewhere: it can't tell, so the words fit both,
+    and no code to compare is promised."""
+    root, invite = _invite()
+    person(root.public_hex)
+    for code in (fleet_invite.encode(invite), "AUTONOMY_FLEET_INVITE=" + fleet_invite.encode(invite)):
+        said = unused_code.note(code)
+        assert said.startswith("This computer is already set up as one of your computers. The install code was not used.\nOnly if ")
+        assert all(len(line) <= 100 for line in said.splitlines()) and said.endswith("Removing it deletes everything in it.")
+    machine_boot.mark_joining(invite)
+    assert unused_code.note(fleet_invite.encode(invite)) is None        # its keys are here, and it is still joining
 
 
 def test_nothing_is_said_while_it_joins(person):

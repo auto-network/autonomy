@@ -481,6 +481,110 @@ def test_write_floor_frames_follow_every_transaction_in_a_served_stream(tmp_path
     assert kinds.index("write floor") > max(i for i, k in enumerate(kinds) if k == "header")
 
 
+def _floor_record(ns: int, signer: str, *, cert):
+    """A held machine.write_floor record, with or without a delegation cert."""
+    return {"write_floor_ns": ns, "sig": "ab" * 64, "signer": signer, "cert": cert}
+
+
+def test_a_member_is_sent_only_machine_floors_certified_for_its_own_org():
+    """A member (or a host) of one organization receives a machine write floor
+    only when the floor's certificate names that organization, or carries no
+    certificate. A floor certified for a different organization is withheld.
+    Real certificates here, so the org field is exactly the form admitted_org
+    takes: an organization's ledger genesis id. The rows are unaffected (floors
+    ride after the transaction stream and only complete origins at or below
+    them, never a precondition for a row). A FULL / own-computer serve
+    (member_org=None) sends every held floor."""
+    import json
+
+    machine, process, root = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+    genesis = "a1" * 32                       # the org's ledger genesis id: admitted_org's form
+    now = int(time.time())
+
+    def cert(org):
+        return issue_cert(
+            machine, process.public_hex, org=org,
+            subject=Subject("machine", machine.public_hex), scope=["fleet:sync"],
+            not_before=now - 60, not_after=now + 3600).to_dict()
+
+    own = cert(genesis)
+    foreign = cert(f"personal:{root.public_hex}")
+    assert own["org"] == genesis and foreign["org"] != genesis
+
+    records = {
+        "origin-own": _floor_record(100, machine.public_hex, cert=own),
+        "origin-foreign": _floor_record(100, machine.public_hex, cert=foreign),
+        "origin-direct": _floor_record(100, machine.public_hex, cert=None),
+    }
+    bounds = {origin: 1_000 for origin in records}
+    version = FLEET_SYNC_PROTOCOL_VERSION
+
+    def origins(frames):
+        return {json.loads(f)["origin"] for f in frames}
+
+    # A member admitted to the organization's genesis: the foreign-org floor is
+    # withheld; its own-org and the certless machine-direct floor go.
+    assert origins(write_floors.machine_write_floor_frames(
+        records, version, {}, bounds, member_org=genesis)) == {"origin-own", "origin-direct"}
+    # An own-computer / FULL serve: every held floor.
+    assert origins(write_floors.machine_write_floor_frames(
+        records, version, {}, bounds)) == {"origin-own", "origin-foreign", "origin-direct"}
+
+
+def test_a_floor_with_a_certificate_is_resealed_once_without_one(tmp_path: Path) -> None:
+    """A quiet organization scope: a floor that carries a certificate is sealed
+    once more without a certificate, and then stands. Its write_floor_ns moves,
+    so a member takes the newer floor."""
+    machine, process = KeyPair.generate(), KeyPair.generate()
+    now = int(time.time())
+    cert = issue_cert(
+        machine, process.public_hex, scope=["fleet:sync"], org="personal:" + "ab" * 32,
+        subject=Subject("machine", "m-1"), not_before=now - 60, not_after=now + 3600,
+    )
+    db = GraphDB(tmp_path / "quiet.db")
+    catalog = MutationCatalog(db.conn, machine.public_hex)
+    catalog.install()
+    with catalog.transaction(10, "t0"):
+        _insert_source(db.conn, "s0")
+    # Sealed by the process key, carrying the certificate.
+    assert write_floors.seal_machine_write_floor(db.conn, process, machine.public_hex, 1_000, cert=cert) == 1_000
+    assert write_floors.machine_write_floor_records(db.conn)[machine.public_hex]["cert"] is not None
+    # Nothing written since (a quiet scope). The machine signs its own floor
+    # directly, no certificate: the held floor is resealed once without it.
+    assert write_floors.seal_machine_write_floor(db.conn, machine, machine.public_hex, 2_000, cert=None) == 2_000
+    rec = write_floors.machine_write_floor_records(db.conn)[machine.public_hex]
+    assert rec["cert"] is None and rec["signer"] == machine.public_hex
+    # A further quiet seal stands: nothing to drop, nothing written.
+    assert write_floors.seal_machine_write_floor(db.conn, machine, machine.public_hex, 3_000, cert=None) == 2_000
+    assert write_floors.machine_write_floor_records(db.conn)[machine.public_hex]["cert"] is None
+    db.close()
+
+
+def test_a_member_replaces_a_held_certificate_floor_with_a_certificateless_one(tmp_path: Path) -> None:
+    """A member takes the newer floor in place of one with a certificate:
+    having a floor that carries a certificate, it adopts the machine's later
+    certificate-less floor in its place."""
+    machine, process, peer = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
+    now = int(time.time())
+    cert = issue_cert(
+        machine, process.public_hex, scope=["fleet:sync"], org="personal:" + "ab" * 32,
+        subject=Subject("machine", "m-1"), not_before=now - 60, not_after=now + 3600,
+    )
+    old = {"origin": machine.public_hex, "write_floor_ns": 1_000, "signer": process.public_hex,
+           "cert": cert.to_dict(),
+           "sig": process.sign_hex(write_floors.machine_write_floor_body(machine.public_hex, 1_000, process.public_hex))}
+    db = GraphDB(tmp_path / "member.db")
+    MutationCatalog(db.conn, peer.public_hex).install()
+    assert write_floors.adopt_machine_write_floor(db.conn, old) is True
+    assert write_floors.machine_write_floor_records(db.conn)[machine.public_hex]["cert"] is not None
+    new = {"origin": machine.public_hex, "write_floor_ns": 2_000, "signer": machine.public_hex, "cert": None,
+           "sig": machine.sign_hex(write_floors.machine_write_floor_body(machine.public_hex, 2_000, machine.public_hex))}
+    assert write_floors.adopt_machine_write_floor(db.conn, new) is True
+    rec = write_floors.machine_write_floor_records(db.conn)[machine.public_hex]
+    assert rec["cert"] is None and rec["signer"] == machine.public_hex
+    db.close()
+
+
 # ── persona write floor ─────────────────────────────────────────────────────────────
 
 def _persona_cert(persona: KeyPair, machine: KeyPair, org: str = ORG):

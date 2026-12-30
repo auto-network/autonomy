@@ -5,7 +5,8 @@ giving anyone an account on it.
 
 1. Anything in the graph (a note, a design, an artifact) can be published
    as a share link: an opaque URL whose token is the capability. Viewers
-   need no Autonomy and no account.
+   need no Autonomy and no account. Links go through the Autonomy Network; if
+   the node isn't connected to it, the dashboard asks for that first.
 2. Publishing is consent-gated per action and revocable per link; a
    revoked-then-republished link is a new confidentiality domain.
 3. Demo it end-to-end: publish the "how I set this up" note, open the

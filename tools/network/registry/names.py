@@ -1,4 +1,5 @@
-"""A name of one's own: ``maya12.serve.auto.network``, chosen by the person.
+"""A name of one's own, chosen by the person: ``maya12.serve.auto.network``, or
+under any of our words and domains, ``maya12.home.uni.lat`` (domains.py).
 
 A signed-in person claims one free name for themselves over their own
 connection; the first one has it. A claimed name is an allocated domain like
@@ -7,8 +8,11 @@ path. Addresses that carry the digits of their owner's key are another kind
 and stay as they are.
 
 The rules (operator, 4 December 2026): at least six characters, nothing that
-reads like a name already given out, one name for each person. No list of
-forbidden words, except the ones people would take for the platform itself.
+reads like a name already given out under the same ending, one name for each
+person under each of the domains. No list of forbidden words, except the
+ones people would take for the platform itself; under every ending but the first
+also the ones of reserved_names.txt, which claim to be an office, a bank or a
+sign-in.
 
 A name is never given to somebody else, with one exception: a set-up begun and
 never finished, whose key is lost. In the name's first week its owner's own
@@ -24,11 +28,13 @@ with (tools/dashboard/label_lookalike.py).
 from __future__ import annotations
 
 import hashlib
+import functools
 import re
 import uuid
+from pathlib import Path
 from typing import Iterable, Optional
 
-from .domains import BASE_DOMAIN
+from .domains import BASE_DOMAIN, NAME_DOMAINS, root_of
 
 MIN_LENGTH, MAX_LENGTH = 6, 40
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\Z")
@@ -82,11 +88,18 @@ def is_person(org_uuid: str) -> bool:
         return False
 
 
-def domain_of(name: str) -> str:
-    return f"{name}.{BASE_DOMAIN}"
+@functools.lru_cache(maxsize=1)
+def _reserved_shapes() -> frozenset[str]:
+    lines = Path(__file__).with_name("reserved_names.txt").read_text().splitlines()
+    return frozenset(skeleton(word) for line in lines
+                     for word in line.partition("#")[0].split())
 
 
-def own_rule(name: object) -> Optional[str]:
+def domain_of(name: str, under: str = BASE_DOMAIN) -> str:
+    return f"{name}.{under}"
+
+
+def own_rule(name: object, under: str = BASE_DOMAIN) -> Optional[str]:
     """What is wrong with the name itself, whoever asks for it."""
     if not isinstance(name, str) or len(name) > MAX_LENGTH or _NAME.fullmatch(name) is None \
             or name[2:4] == "--" or _KEY_DIGITS.search(name):
@@ -96,6 +109,8 @@ def own_rule(name: object) -> Optional[str]:
     shape = skeleton(name)
     if shape in {skeleton(word) for word in PLATFORM_NAMES} \
             or any(skeleton(brand) in shape for brand in BRANDS):
+        return RESERVED
+    if under != BASE_DOMAIN and shape in _reserved_shapes():
         return RESERVED
     return None
 
@@ -110,25 +125,36 @@ def ticket_mark(ticket: object) -> Optional[str]:
     return hashlib.sha256(bytes.fromhex(ticket)).hexdigest()
 
 
-def refusal(name: str, org: str, given: Iterable[tuple[str, str, str]]) -> Optional[str]:
-    """Why *org* can't have *name*, None when it can or has it already.
-    *given*: (name, its owner, its state) for every name ever given out: a
-    name is never given twice, also when its owner gave it up. Its owner gets
-    it back then ("revoked", what serve.zone.release writes), but not out of
-    any other state: somebody else put it there."""
-    wrong = own_rule(name)
-    given = list(given)
-    for other, owner, state in given:
-        if (other, owner) == (name, org):
+def refusal(name: str, org: str, given: Iterable[tuple[str, str, str]],
+            under: str = BASE_DOMAIN) -> Optional[str]:
+    """Why *org* can't have *name* under *under*, None when it can or has it
+    already. *given*: (domain, its owner, its state) for every name ever given
+    out: a name is never given twice, also when its owner gave it up. Its owner
+    gets it back then ("revoked", what serve.zone.release writes), but not out
+    of any other state: somebody else put it there."""
+    wrong = own_rule(name, under)
+    given = [(*domain.partition(".")[::2], owner, state) for domain, owner, state in given]
+    for other, ending, owner, state in given:
+        if (other, ending, owner) == (name, under, org):
             return None if state in ("active", "revoked") else TAKEN
     if wrong is not None:
         return wrong
-    if any(owner == org for _name, owner, _state in given):
+    if any(owner == org and root_of(ending) == root_of(under)
+           for _name, ending, owner, _state in given):
         return HAVE_ONE
     shape = skeleton(name)
-    for other, _owner, _state in given:
+    for other, ending, _owner, _state in given:
+        if ending != under:
+            continue            # maya12 under another word is somebody else's
         if other == name:
             return TAKEN
         if skeleton(other) == shape:
             return LOOKALIKE
     return None
+
+
+def held(org: str, given: Iterable[tuple[str, str, str]], under: str) -> Optional[str]:
+    """The domain *org* has already where only one is given, or None."""
+    return next((domain for domain, owner, state in given
+                 if owner == org and state != GIVEN_BACK
+                 and root_of(domain.partition(".")[2]) == root_of(under)), None)

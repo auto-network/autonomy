@@ -104,6 +104,7 @@ from agents.dispatch_db import (
 from agents.session_launcher import fetch_origin_repos, launch_session
 from agents import tasks_rest, workspace_settings
 from agents.primer_renderer import render_workspace_primer
+from tools.dashboard.plugins.getting_started.first import auto_here as _auto_session
 from tools.dashboard.plugins.getting_started.first import is_first as _is_first_session
 from agents.workspace_manager import (
     GitFileChange,
@@ -9520,6 +9521,8 @@ async def api_session_get(request):
         "activity_state": session.get("activity_state", "idle"),
         "project": session.get("project"),
         "org": resolve_session_org(session),
+        # The person's first session, which the set-up introduced as Auto.
+        "auto": session["tmux_name"] == _auto_session(),
         "is_live": derive_lifecycle_state(session) not in ("ENDED", "FAILED"),
         # LAUNCHING, ACTIVE (it runs), STOPPING, ENDED or FAILED.
         "state": derive_lifecycle_state(session),
@@ -11332,6 +11335,26 @@ def _message_echo_visible(before: str, after: str, message: str) -> bool:
     return bool(after.strip() and after.strip() != before.strip())
 
 
+#: How long a pasted message may take to show before it counts as lost and is
+#: pasted again. A slow computer draws it late, and every paste more is one more
+#: copy in what the assistant then reads.
+_PASTE_LOST_AFTER_S = 10.0
+
+
+def _paste_shows(before: str, after: str, message: str, harness: str) -> bool:
+    """Whether a paste that didn't show at the first look has arrived since.
+
+    Claude shows a short one word for word and a long one as "[Pasted text #1
+    +29 lines]". Its screen also changes by itself while it starts, so a mere
+    change proves nothing there, nor does what a resumed session had on it.
+    Of another harness that isn't known, and a change counts, as at the first
+    look."""
+    if harness not in ("", "claude"):
+        return _message_echo_visible(before, after, message)
+    was, now = re.sub(r"\s+", " ", before), re.sub(r"\s+", " ", after)
+    return any(now.count(c) > was.count(c) for c in ("[Pasted text", *_echo_candidates(message)) if c)
+
+
 def _inject_echo_verified(
     *,
     tmux_name: str,
@@ -11352,18 +11375,17 @@ def _inject_echo_verified(
             max(1.0, deadline - time.monotonic()))
         return
 
-    last_error = "paste echo was not visible"
+    def op_timeout() -> float:
+        return min(_LIFECYCLE_TMUX_OP_TIMEOUT_S, _remaining_step_timeout(deadline, "injecting"))
+
     while time.monotonic() < deadline:
-        op_timeout = min(
-            _LIFECYCLE_TMUX_OP_TIMEOUT_S,
-            _remaining_step_timeout(deadline, "injecting"),
-        )
-        before = _run_tmux_capture(tmux_name, timeout=op_timeout)
-        tmux_paste_checked_sync(tmux_name, message, timeout=op_timeout)
+        before = _run_tmux_capture(tmux_name, timeout=op_timeout())
+        tmux_paste_checked_sync(tmux_name, message, timeout=op_timeout())
+        lost_at = time.monotonic() + _PASTE_LOST_AFTER_S
         time.sleep(0.2)
-        after = _run_tmux_capture(tmux_name, timeout=op_timeout)
+        after = _run_tmux_capture(tmux_name, timeout=op_timeout())
         if _message_echo_visible(before, after, message):
-            tmux_enter_checked_sync(tmux_name, timeout=op_timeout)
+            tmux_enter_checked_sync(tmux_name, timeout=op_timeout())
             return
         # Codex may accept a bracketed/multi-line paste into its composer
         # without rendering any of the pasted bytes in capture-pane until the
@@ -11379,11 +11401,18 @@ def _inject_echo_verified(
                 "submitting once tmux=%s",
                 tmux_name,
             )
-            tmux_enter_checked_sync(tmux_name, timeout=op_timeout)
+            tmux_enter_checked_sync(tmux_name, timeout=op_timeout())
             return
-        last_error = "paste echo was not visible"
-        time.sleep(0.5)
-    raise TimeoutError(f"injecting timed out: {last_error}")
+        # Not there yet: it is looked for until it counts as lost. The last
+        # look stands right before the next paste.
+        while time.monotonic() < min(lost_at, deadline):
+            time.sleep(0.2)
+            after = _run_tmux_capture(tmux_name, timeout=op_timeout())
+            if _paste_shows(before, after, message, harness):
+                tmux_enter_checked_sync(tmux_name, timeout=op_timeout())
+                return
+        logger.warning("session_lifecycle: the paste never showed tmux=%s", tmux_name)
+    raise TimeoutError("injecting timed out: paste echo was not visible")
 
 
 def _run_cleanup_step(
@@ -16580,7 +16609,7 @@ async def api_feature_flags(request):
 
 
 async def api_version(request):
-    return JSONResponse({"version": _static_version()})
+    return JSONResponse({"version": _static_version(), "page_version": await asyncio.to_thread(_page_version)})
 
 
 async def api_software_update_status(request):
@@ -16821,12 +16850,19 @@ def _fleet_enrollment_first_render() -> dict | None:
 
         state = FleetJoinStateStore()
         recovery = state.latest_any()
-        if recovery is None:
-            from tools.network import install_code
+        if recovery is not None and state.load_delivery(recovery.request_id) is None:
+            from tools.dashboard import fleet_enrollment_routes
 
-            # Started with an install code that isn't used yet: the page asks,
-            # and never offers to begin as somebody new by itself.
-            return {"status": "asking"} if install_code.waiting(state) else None
+            fleet_enrollment_routes.drop_spent_requests(state)
+            recovery = state.latest_any()
+        from tools.network import install_code
+
+        # Started with an install code that isn't used yet: the page asks,
+        # and never offers to begin as somebody new by itself.
+        if install_code.waiting(state):
+            return {"status": "asking"}
+        if recovery is None:
+            return None
     except Exception:
         logger.exception("could not read local fleet enrollment state")
         return None
@@ -22155,6 +22191,7 @@ async def api_graph_note(request):
         "chars": result["chars"],
         "attachments": result["attachments"],
         "rich_content": result.get("rich_content", False),
+        "warnings": result.get("warnings") or [],
         "short_description": result.get("short_description"),
         "keywords": result.get("keywords"),
     })
@@ -22418,6 +22455,7 @@ async def api_graph_note_update(request):
         "not_found_comments": result["not_found_comments"],
         "attachments": result["attachments"],
         "rich_content": result.get("rich_content", False),
+        "warnings": result.get("warnings") or [],
         "title": result.get("title"),
         "short_description": result.get("short_description"),
         "keywords": result.get("keywords"),
@@ -28395,6 +28433,7 @@ async def _design_lifecycle_sweeper() -> None:
 _design_lifecycle_task: asyncio.Task | None = None
 _fleet_pause_watch_task: asyncio.Task | None = None
 _service_watch_task: asyncio.Task | None = None
+_removed_computers_task: asyncio.Task | None = None
 
 
 _organizations_look_task: asyncio.Task | None = None
@@ -29213,7 +29252,7 @@ async def _on_shutdown():
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
-    global _vault_release_sweeper_task, _fleet_pause_watch_task, _service_watch_task
+    global _vault_release_sweeper_task, _fleet_pause_watch_task, _service_watch_task, _removed_computers_task
     # Uvicorn closes SSE sockets before it calls this lifespan hook. Under the
     # hand-off supervisor the replacement is already serving by now, so this
     # stamp marks the start of the only gap clients can see: from here until
@@ -29364,6 +29403,7 @@ async def _on_shutdown():
             _vault_release_sweeper_task,
             _fleet_pause_watch_task,
             _service_watch_task,
+            _removed_computers_task,
         )
         if t and not t.done()
     ]
@@ -29389,6 +29429,7 @@ async def _on_shutdown():
     _vault_release_sweeper_task = None
     _fleet_pause_watch_task = None
     _service_watch_task = None
+    _removed_computers_task = None
     global _plugin_background_supervisor
     if _plugin_background_supervisor is not None:
         try:
@@ -29661,6 +29702,15 @@ async def _activate_worker(reason: str) -> None:
         from tools.dashboard import service_watch
         _service_watch_task = asyncio.create_task(service_watch.run(), name="service-watch")
 
+    # Records this computer's connection for the person's others, and ends a
+    # removed computer's at the network. Activation-only: one per machine.
+    global _removed_computers_task
+    if not os.environ.get("DASHBOARD_MOCK") and (
+            _removed_computers_task is None or _removed_computers_task.done()):
+        from tools.dashboard import removed_computers
+        _removed_computers_task = asyncio.create_task(
+            removed_computers.run(), name="removed-computers")
+
     logger.info(
         "worker activation complete (%s) in %.1fms",
         reason, (time.monotonic() - t0) * 1000,
@@ -29888,11 +29938,15 @@ _SESSION_OUTPUT_PATH = remote_api.SESSION_OUTPUT_PATH
 class _CSPMiddleware(BaseHTTPMiddleware):
     """Phase 1 CSP: blocks dangerous injections while permitting existing inline scripts."""
 
+    # font-src data: lets a page written into the app's frames (a design, a deck)
+    # carry its typeface inside itself; such a font sends nothing out. On every
+    # app page, because the app keeps the policy of the page it was loaded on.
     _CSP = (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
+        "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'none'"
     )
@@ -29902,6 +29956,7 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
+        "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'self'"
     )
@@ -29913,6 +29968,7 @@ class _CSPMiddleware(BaseHTTPMiddleware):
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'self'"
     )

@@ -16,6 +16,10 @@ from pathlib import Path
 #: Warn this many days before the served certificate expires: a monthly
 #: renewal that failed twice is caught before the third failure matters.
 EXPIRY_WARNING_DAYS = 21
+#: The organization in the subject of a certificate that a first start makes
+#: (tools/init, _init_tls). Nobody else writes it, so it tells ours from one
+#: that somebody made the same way for a computer at home.
+OWN_ORGANIZATION = "Autonomy, made by this computer's first start"
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,9 @@ class CertificateFacts:
     names: tuple[str, ...]
     not_before: datetime
     not_after: datetime
+    #: Made by a first start itself, and so replaced by a later one in time.
+    #: One made before the mark was written counts as somebody's own.
+    own: bool = False
 
     def days_remaining(self, now: datetime | None = None) -> float:
         now = now or datetime.now(timezone.utc)
@@ -57,11 +64,13 @@ def read_certificate(path=None, *, environ=None) -> CertificateFacts | None:
                     x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName))
         except x509.ExtensionNotFound:
             names = ()
+        own = cert.issuer == cert.subject and [a.value for a in cert.subject.get_attributes_for_oid(
+            x509.NameOID.ORGANIZATION_NAME)] == [OWN_ORGANIZATION]
         not_before = cert.not_valid_before_utc
         not_after = cert.not_valid_after_utc
     except Exception:
         return None
-    return CertificateFacts(str(target), names, not_before, not_after)
+    return CertificateFacts(str(target), names, not_before, not_after, own)
 
 
 def expiry_condition(facts: CertificateFacts | None, *, now: datetime | None = None,

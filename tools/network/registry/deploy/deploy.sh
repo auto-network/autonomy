@@ -124,11 +124,17 @@ echo "==> serve floating IP binder (autonomy-registry.service Requires= it)"
 # FUTURE networkd restart reasserts rather than wipes it; this step's job is
 # only to make the binder + its unit + its env reproducible from a clean box.
 ssh "$TARGET" "mkdir -p /opt/autonomy-serve /etc/autonomy-serve"
+# The binder applies the whole network configuration, which can disturb open
+# connections: it runs again only when it changed or the address is missing.
+binder_before=$(ssh "$TARGET" "cat /opt/autonomy-serve/bind-serve-ip.sh /etc/systemd/system/autonomy-serve-ip.service 2>/dev/null | sha256sum")
+binder_now=$(cat "$REPO_ROOT/tools/network/estate/serve/bind-serve-ip.sh" \
+    "$REPO_ROOT/tools/network/estate/serve/autonomy-serve-ip.service" | sha256sum)
+[ "$binder_before" = "$binder_now" ] && BINDER_CHANGED=0 || BINDER_CHANGED=1
 scp -q "$REPO_ROOT/tools/network/estate/serve/bind-serve-ip.sh" \
     "$TARGET:/opt/autonomy-serve/bind-serve-ip.sh"
 scp -q "$REPO_ROOT/tools/network/estate/serve/autonomy-serve-ip.service" \
     "$TARGET:/etc/systemd/system/autonomy-serve-ip.service"
-ssh "$TARGET" bash -s <<'EOF'
+ssh "$TARGET" BINDER_CHANGED="$BINDER_CHANGED" bash -s <<'EOF'
 set -euo pipefail
 chmod 0755 /opt/autonomy-serve/bind-serve-ip.sh
 chmod 0644 /etc/systemd/system/autonomy-serve-ip.service
@@ -138,7 +144,10 @@ fi
 chmod 0644 /etc/autonomy-serve/serve.env
 systemctl daemon-reload
 systemctl enable --now autonomy-serve-ip.service
-systemctl restart autonomy-serve-ip.service
+if [ "$BINDER_CHANGED" = 1 ] ||
+    ! ip -4 address show dev eth0 | grep -F 5.161.17.217/32 >/dev/null; then
+    systemctl restart autonomy-serve-ip.service
+fi
 # Not grep -q: it closes the pipe at the first match, and under pipefail the
 # writer's SIGPIPE then fails this step although the address is there.
 ip -4 address show dev eth0 | grep -F 5.161.17.217/32 >/dev/null || {

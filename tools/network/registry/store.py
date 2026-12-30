@@ -52,6 +52,7 @@ from typing import Optional
 from tools.network.idkit import RevocationRecord, RevocationSet
 from tools.network import sqlite_defaults
 
+from .domains import member_label_owner
 from .witness import (
     WITNESS_TOPICS,
     build_entry,
@@ -327,7 +328,7 @@ CREATE TABLE IF NOT EXISTS serve_zones (
 );
 
 -- auto-e2ufw: the per-org allow-set of registered SERVING machine public
--- keys. Onboarding/backfill registers the unlinkable serving-machine pubkey
+-- keys. Onboarding/backfill registers the per-org serving-machine pubkey
 -- for each (org, machine); the tunnel hello verify hard-enforces membership
 -- once an org's set is non-empty (Option B, graph://a374b260-e4a). A pubkey
 -- is public and org-scoped: org A's row never reveals org B's serving key.
@@ -489,6 +490,8 @@ CREATE TABLE IF NOT EXISTS network_totals (
     mailbox_shared   INTEGER NOT NULL DEFAULT 0,
     disk_used_pct    INTEGER NOT NULL DEFAULT 0,
     minutes_up       INTEGER NOT NULL DEFAULT 0,
+    visits_peak      INTEGER NOT NULL DEFAULT 0,
+    visits_limit     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, relay)
 );
 
@@ -727,6 +730,11 @@ class RegistryStore:
         }:
             self._conn.execute(
                 "ALTER TABLE relay_grants ADD COLUMN rate_bytes INTEGER NOT NULL DEFAULT 67108864")
+        counted = {r["name"] for r in self._conn.execute("PRAGMA table_info(network_totals)")}
+        for column in ("visits_peak", "visits_limit"):
+            if column not in counted:
+                self._conn.execute(
+                    f"ALTER TABLE network_totals ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orgs)")}
         if "policy_epoch" not in cols:
             self._conn.execute(
@@ -1630,7 +1638,7 @@ class RegistryStore:
             binding = self.get_org(org)
             if binding is None:
                 raise ValueError("organization must be registered")
-            if self.get_serving_label_owner(zone.split(".")[0]) is not None:
+            if member_label_owner(self, zone) is not None:
                 raise ValueError("domain is already assigned to a member")
             current = self.get_serve_zone(zone)
             if current is not None:
@@ -1657,11 +1665,11 @@ class RegistryStore:
     @_locked
     def names_given(self, *, asked: str = "", ticket: Optional[str] = None,
                     kept_since: int = 0) -> list[tuple[str, str, str]]:
-        """(name, owner's uuid, state) of every allocated domain. One that was
+        """(domain, owner's uuid, state) of every allocated domain. One that was
         given back is left out for everybody once that was before *kept_since*,
         and until then only where it is the very domain *asked* for, with its
         own *ticket* (names.ticket_mark)."""
-        return [(row["zone"].split(".", 1)[0], row["org_uuid"], row["state"])
+        return [(row["zone"], row["org_uuid"], row["state"])
                 for row in self._conn.execute(
                     "SELECT zone, org_uuid, state FROM serve_zones WHERE binding_kind = 'registry'"
                     " AND NOT (state = 'given-back' AND"
@@ -1718,17 +1726,19 @@ class RegistryStore:
                 self._conn.rollback()
                 return (None if ticket is not None and ticket == row["binding_value"]
                         else "given_back"), []
-            under = [r["reservation_id"] for r in self._conn.execute(
-                "SELECT reservation_id, host FROM serve_hosts WHERE org_uuid = ?", (org,))]
+            hosts = self._conn.execute(
+                "SELECT reservation_id, host FROM serve_hosts WHERE org_uuid = ?", (org,)).fetchall()
+            under = [r["reservation_id"] for r in hosts if r["host"].endswith("." + zone)]
             why = ("not_yours" if row is None
                    else "too_late" if row["created_at"] <= claimed_after
-                   else "in_use" if len(under) > 1 or self._conn.execute(
+                   else "in_use" if len(hosts) > 1 or self._conn.execute(
                        "SELECT 1 FROM links WHERE org_uuid = ? LIMIT 1", (org,)).fetchone()
                    else None)
             if why is not None or ticket is None:
                 self._conn.rollback()
                 return why, []
-            self._conn.execute("DELETE FROM serve_hosts WHERE org_uuid = ?", (org,))
+            self._conn.executemany("DELETE FROM serve_hosts WHERE reservation_id = ?",
+                                   [(reservation,) for reservation in under])
             self._conn.execute(
                 "UPDATE serve_zones SET state = 'given-back', binding_value = ?, updated_at = ?"
                 " WHERE zone = ?", (ticket, now, zone))

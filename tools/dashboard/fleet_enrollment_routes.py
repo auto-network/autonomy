@@ -28,6 +28,7 @@ from tools.dashboard import (
     link_serving,
     link_serving_supervisor,
     org_storage_delegate,
+    removed_computers,
     unlock_routes,
 )
 from tools.graph.db import _org_db_path
@@ -42,6 +43,8 @@ from tools.network import (
     machine_boot,
 )
 from tools.network.fleet_enrollment_client import FleetJoinStateStore
+
+logger = logging.getLogger(__name__)
 
 
 def _operator_required(request: Request) -> JSONResponse | None:
@@ -156,6 +159,22 @@ def _runtime_context() -> tuple[str, fleet_roster.RosterEntry] | None:
     if entry is None:
         return None
     return root_pub, entry
+
+
+def drop_spent_requests(state: FleetJoinStateStore) -> None:
+    """Remove unanswered requests of a computer that has joined already.
+
+    It has joined when it holds its own machine id and that id stands, signed
+    by the person of this computer and not revoked, on the roster. Anything
+    less, or anything unreadable, leaves every request where it is; one that
+    holds a delivery stays in any case."""
+    try:
+        joined = _runtime_context() is not None
+    except Exception:
+        logger.warning("whether this computer has joined is unknown; its requests stay", exc_info=True)
+        return
+    if joined and (gone := state.clear(undelivered_only=True)):
+        logger.info("removed %d unanswered request(s): this computer has joined", gone)
 
 
 def _ensure_fleet_catalog(machine_pub: str) -> None:
@@ -500,10 +519,10 @@ def serving_org_targets() -> list:
     Only orgs. The personal scope keeps the fleet machine key as its hello
     identity: its org is the operator's own, so binding it to the operator's
     own fleet key discloses nothing that the roster does not already say, and
-    re-keying the one connector that currently carries Fleet sync buys no
-    unlinkability for real risk. Collaborative orgs are the whole point —
-    without this, the same physical machine shows one correlatable key to
-    every org's relay.
+    re-keying the one connector that currently carries Fleet sync would be a
+    real risk for no gain. Collaborative orgs are the whole point — without
+    this, the same physical machine shows one and the same key to every org's
+    relay.
 
     Every failure mode is a skip, not a raise: this list decides what the
     browser is ASKED to derive, and an org that cannot answer here simply
@@ -837,6 +856,10 @@ def _activate_runtime(
             machine_key=credential.process_key,
             roster_machine_pub=credential.machine_pub,
             delegation_cert=credential.delegation_cert,
+            # This computer's own machine key: every organization scope seals
+            # its write floor with it, as its own origin and without a
+            # certificate.
+            own_machine_key=credential.machine_key,
             require_delegation=True,
             personal_root_pub=root_pub,
             roster_entries=lambda: fleet_roster.load_entries(org=None),
@@ -1084,6 +1107,7 @@ async def resume_local_enrollment(request: Request) -> JSONResponse:
     browser still performs the password/root ceremony and machine-key proof.
     """
     from tools.init.first_run import _store_fleet_personal_armor
+    from tools.network import install_code
     from tools.network.fleet_enrollment_client import (
         FleetEnrollmentClient,
         FleetEnrollmentClientError,
@@ -1092,15 +1116,13 @@ async def resume_local_enrollment(request: Request) -> JSONResponse:
     state = FleetJoinStateStore()
     try:
         recovery = state.latest_any()
-        if recovery is None:
+        if recovery is None or await asyncio.to_thread(install_code.waiting, state):
             return JSONResponse({"ok": True, **await _use_install_code(
                 FleetEnrollmentClient(state_store=state))})
         if state.load_delivery(recovery.request_id) is not None:
             return JSONResponse({"ok": True, "status": "approved"})
         result = await FleetEnrollmentClient(state_store=state).resume(recovery)
         if result.status == "declined":
-            from tools.network import install_code
-
             _DECLINED.add(install_code.given())
             state.delete(recovery.request_id)
             return JSONResponse({"ok": True, "status": "declined"})
@@ -1361,7 +1383,9 @@ async def complete_local_enrollment(request: Request) -> JSONResponse:
         elif existing != body["machine_id"]:
             raise ValueError("this Dashboard already has a different Fleet identity")
         await asyncio.to_thread(_activate_runtime, body["runtime"])
-        state.delete(recovery.request_id)
+        # Of every code that was tried here, not only this one: the computer
+        # has joined, and no other request can lead anywhere any more.
+        state.clear()
         try:
             from tools.dashboard import onboarding_state
             await asyncio.to_thread(onboarding_state.note_fleet_joined)
@@ -1480,9 +1504,10 @@ async def kick_machine(request: Request) -> JSONResponse:
     The browser mints the KICK RosterEntry under the personal root (fleet-
     kick.js); this route never sees a seed. It verifies the entry against the
     stored personal root, then refuses anything the operator should not be able
-    to do from a single tap: kicking the machine they are on, kicking the
-    machine currently serving the tunnel, kicking a machine that is not active,
-    or a stale tombstone that does not beat the entry it revokes. Persisted via
+    to do from a single tap: kicking the machine they are on, kicking a machine
+    that is not active, or a stale tombstone that does not beat the entry it
+    revokes. The machine that was chosen for the fleet's shared duties can be
+    removed like any other; the one in use takes them over. Persisted via
     the same raw settings store enrollment commits to; roster-epoch consumers
     (the sync scheduler) drop the peer on their next re-resolve.
     """
@@ -1493,9 +1518,9 @@ async def kick_machine(request: Request) -> JSONResponse:
         body = await request.json()
     except Exception:
         return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
-    if not isinstance(body, dict) or not {"roster_entry"} <= set(body) <= {"roster_entry", "delegates"}:
+    if not isinstance(body, dict) or not {"roster_entry"} <= set(body) <= {"roster_entry", "delegates", "ended"}:
         return JSONResponse(
-            {"ok": False, "error": "body must carry roster_entry and optionally delegates"},
+            {"ok": False, "error": "body must carry roster_entry and optionally delegates and ended"},
             status_code=400,
         )
     try:
@@ -1524,11 +1549,6 @@ async def kick_machine(request: Request) -> JSONResponse:
             )
         if target.machine_id == machine_boot.machine_id(org="machine"):
             raise ValueError("refusing to kick the machine you are using")
-        if target.machine_id == fleet_tunnel_server.state().selected_machine_id:
-            raise ValueError(
-                "refusing to kick the machine currently serving the tunnel; "
-                "select another server first"
-            )
         # The kicked machine holds each organization's storage delegate (the
         # personal vault replicated it): the browser revoked and re-minted
         # them under the open root; the kick is stored only once all rotated
@@ -1537,6 +1557,9 @@ async def kick_machine(request: Request) -> JSONResponse:
         fleet_roster.store_entry(entry, org=None)
     except (ValueError, TypeError, fleet_roster.FleetRosterError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    await asyncio.to_thread(_take_over_duties, entry.machine_id)
+    # The computer is out of the fleet, whatever becomes of the network's part.
+    await _end_connections(entry.machine_id, body.get("ended"))
     return JSONResponse({
         "ok": True,
         "machine_id": entry.machine_id,
@@ -1544,10 +1567,91 @@ async def kick_machine(request: Request) -> JSONResponse:
     })
 
 
+async def end_computer(request: Request) -> JSONResponse:
+    """POST /api/fleet/machines/ended: tell the person's organizations that a
+    computer of theirs is out (tools/dashboard/ended_in_organizations.py).
+
+    ``{}`` answers the organizations whose key for that computer the browser
+    derives; ``{machine_id, keys: {scope: key}}`` the records the persona
+    signs; ``{signed: [{setting_id, signature}]}`` stores them. An organization
+    that failed is named, for the page to say."""
+    from tools.dashboard import ended_in_organizations as ended
+
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    try:
+        if body == {}:
+            said = await asyncio.to_thread(ended.organizations)
+        elif isinstance(body, dict) and set(body) == {"machine_id", "keys"}:
+            said = await asyncio.to_thread(ended.records, body["machine_id"], body["keys"])
+        elif isinstance(body, dict) and set(body) == {"signed"}:
+            said = await asyncio.to_thread(ended.store, body["signed"])
+        else:
+            raise ValueError("body must be empty, or carry machine_id and keys, or signed")
+    except (ValueError, TypeError, KeyError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, **said})
+
+
+def _take_over_duties(removed: str) -> None:
+    """The fleet's shared duties (fleet_tunnel_server) go to the machine in use
+    when the removed one had them. Every machine serves by itself, so nothing
+    else changes hands. Not written, the roster decides (fleet_tunnel_server.state)."""
+    try:
+        if fleet_tunnel_server.selected() == removed:
+            fleet_tunnel_server.select(machine_boot.machine_id(org="machine"))
+    except Exception:
+        logger.exception("the removed computer's duties were not taken over")
+
+
+async def _end_connections(machine_id: str, ended: object) -> None:
+    try:
+        await asyncio.to_thread(removed_computers.store_ended, machine_id, ended)
+    except Exception:
+        logger.exception("a removed computer's connections were not ended")
+    removed_computers.look_now()
+
+
+async def get_removed(request: Request) -> JSONResponse:
+    """The removed computers and how far the network's part is
+    (removed_computers.state)."""
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    return JSONResponse({"ok": True, "removed": await asyncio.to_thread(removed_computers.state)},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def machine_connections(request: Request) -> JSONResponse:
+    """GET: the keys of one computer's connections a removal has to end.
+    POST ``{ended: [{record, cert}]}``: the signed ends of a computer that was
+    removed before (a certificate of it became known later)."""
+    denied = _operator_required(request)
+    if denied is not None:
+        return denied
+    machine_id = request.path_params["machine_id"]
+    if request.method == "GET":
+        return JSONResponse({"ok": True, **await asyncio.to_thread(
+            removed_computers.connections, machine_id)}, headers={"Cache-Control": "no-store"})
+    body = await request.json()
+    removed = {row["machine_id"] for row in await asyncio.to_thread(removed_computers.state)}
+    if machine_id not in removed:
+        return JSONResponse({"ok": False, "error": "this computer was not removed"}, status_code=409)
+    await _end_connections(machine_id, body.get("ended") if isinstance(body, dict) else None)
+    return JSONResponse({"ok": True})
+
+
 async def deactivate_invite(request: Request) -> JSONResponse:
-    """Disable the current invitation locally so no new admission request can
-    arrive. The caller separately posts a ``link_revoke`` approval to tear the
-    published rendezvous route down; this endpoint owns only the local flag."""
+    """Disable an invitation locally so no new admission request can arrive,
+    and name its published link: ``{ok, org, token}``. The caller then revokes
+    that link (link_operations), which the operator signs. ``token`` is null
+    when no such link stands. Asked again it answers the same, so a revoke that
+    failed can be tried again."""
     denied = _operator_required(request)
     if denied is not None:
         return denied
@@ -1562,13 +1666,21 @@ async def deactivate_invite(request: Request) -> JSONResponse:
             status_code=400,
         )
     store = fleet_enrollment_service.FleetEnrollmentStore()
-    deactivated = store.deactivate_invitation(body["target_uuid"])
-    if not deactivated:
+    target = body["target_uuid"]
+    if not store.deactivate_invitation(target) and not store.knows_invitation(target):
         return JSONResponse(
             {"ok": False, "error": "no active invitation matches that target"},
             status_code=404,
         )
-    return JSONResponse({"ok": True})
+    from tools.dashboard import link_approvals
+    org = fleet_enrollment_service.PUBLISHING_ORG
+    try:
+        token = await asyncio.to_thread(link_approvals.published_token,
+                                        fleet_enrollment_service.FLEET_JOIN_TARGET_TYPE, target, org)
+    except Exception:       # it is deactivated here whatever the list says
+        logger.warning("the link of a deactivated invitation could not be looked up", exc_info=True)
+        token = None
+    return JSONResponse({"ok": True, "org": org, "token": token})
 
 
 async def reactivate_invite(request: Request) -> JSONResponse:
@@ -1604,6 +1716,9 @@ async def reactivate_invite(request: Request) -> JSONResponse:
 ROUTES = [
     Route("/api/fleet/invitations/register", register_invite, methods=["POST"]),
     Route("/api/fleet/machines/kick", kick_machine, methods=["POST"]),
+    Route("/api/fleet/machines/ended", end_computer, methods=["POST"]),
+    Route("/api/fleet/machines/removed", get_removed, methods=["GET"]),
+    Route("/api/fleet/machines/{machine_id}/connections", machine_connections, methods=["GET", "POST"]),
     Route(
         "/api/fleet/invitations/deactivate", deactivate_invite, methods=["POST"]
     ),

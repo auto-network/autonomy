@@ -14,13 +14,10 @@ docker exec -u autonomy autonomy-dashboard-1 git -C /app log -1 --format='%h %cs
 
 Please don't try it on machines that aren't yours.
 
-We answer as soon as we can; there is no team on duty and no reward. We tell
-you when it is repaired, and name you in the release notes if you like.
+There is no team on duty and no reward.
 
-**Which versions are looked after:** the newest release, and the code on
-`master`.
+**Which versions get repairs:** only the newest release, and the code on `master`.
 
 **What we know and don't count as a weakness:** Autonomy controls Docker, and
 with it the whole computer. Whoever may use your dashboard, or an assistant you
-gave wide permissions, can do a great deal. Getting out of an assistant's
-container without that is one.
+gave wide permissions, can do a great deal.

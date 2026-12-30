@@ -18,6 +18,7 @@ the registry-facing proof riders and host-side readers.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -259,6 +260,39 @@ def member_list(path) -> frozenset | None:
         return members
 
 
+def ended_computer(path, machine_pub: str, persona_pub: str) -> bool:
+    """Whether the member *persona_pub* has removed their computer that shows
+    *machine_pub* in this organization, by the store at *path*: a row signed
+    with their persona's own key. One signed by another member, or by a
+    computer's delegate, says nothing."""
+    from urllib.parse import quote
+
+    from tools.graph.schemas.org_ended_computer import ENDED_COMPUTER_SET_ID
+
+    conn = sqlite3.connect(f"file:{quote(str(path), safe='/')}?mode=ro", uri=True)
+    try:
+        return conn.execute(
+            "SELECT 1 FROM settings WHERE set_id=? AND key=? AND signing_key=? "
+            "AND signature IS NOT NULL LIMIT 1",
+            (ENDED_COMPUTER_SET_ID, machine_pub, persona_pub)).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def ended_writers(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """``{writer: personas}``: whose the removed computers were that wrote in
+    the organization's store on *conn*, by the rows :func:`ended_computer`
+    reads: signed with a persona's own key."""
+    from tools.graph.schemas.org_ended_computer import ENDED_COMPUTER_SET_ID
+
+    out: dict[str, set[str]] = {}
+    for key, payload, persona in conn.execute(
+            "SELECT key, payload, signing_key FROM settings WHERE set_id=? "
+            "AND signature IS NOT NULL AND signing_key=terminal_persona", (ENDED_COMPUTER_SET_ID,)):
+        out.setdefault(str(json.loads(payload).get("writer") or key), set()).add(str(persona))
+    return out
+
+
 async def member_list_async(path) -> frozenset | None:
     """:func:`member_list` on a worker thread, for a caller on an event loop."""
     import asyncio
@@ -278,7 +312,8 @@ def authenticator(machine_key, persona_cert, source: MembershipSource, *,
     return OrgFleetAuthenticator(
         machine_key, org=str(persona_cert.org), persona_cert=persona_cert,
         advertised_addresses=advertised_addresses,
-        ledger_members=lambda: member_list(path))
+        ledger_members=lambda: member_list(path),
+        ended=lambda machine, persona: ended_computer(path, machine, persona))
 
 
 # -- a process that serves organization members only ---------------------------

@@ -26,6 +26,8 @@ from tools.network import fleet_enroll, fleet_invite
 
 
 FLEET_JOIN_TARGET_TYPE = "fleet:join"
+#: Whose links the invitations to a person's own computers are.
+PUBLISHING_ORG = "personal"
 FLEET_CHANNEL_BINDING_DOMAIN = fleet_enroll.FLEET_CHANNEL_BINDING_DOMAIN
 FLEET_JOIN_OPS = ("fleet.request", "fleet.resume")
 MAX_PENDING_REQUESTS_PER_INVITE = 100
@@ -376,8 +378,8 @@ class FleetEnrollmentStore:
     def deactivate_invitation(self, target_uuid: str) -> bool:
         """Stop honouring an invitation locally: no new admission request can
         arrive through it. The published rendezvous route is torn down
-        separately (a ``link_revoke`` approval); this row-level flag is what
-        the enrollment endpoints consult."""
+        separately (a revoke the operator signs, link_operations); this
+        row-level flag is what the enrollment endpoints consult."""
         with self._connect() as conn:
             cursor = conn.execute(
                 "UPDATE fleet_enrollment_invites SET active=0 "
@@ -385,6 +387,13 @@ class FleetEnrollmentStore:
                 (target_uuid,),
             )
             return cursor.rowcount > 0
+
+    def knows_invitation(self, target_uuid: str) -> bool:
+        """Whether an invitation was signed for this target here, in use or not."""
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM fleet_enrollment_invites WHERE target_uuid=?",
+                (target_uuid,)).fetchone() is not None
 
     def reactivate_invitation(self, target_uuid: str) -> bool:
         """Undo deactivate_invitation: honour this invitation again.

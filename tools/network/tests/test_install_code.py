@@ -93,6 +93,7 @@ class Client:
     (ASKED, {"status": "pending", "code": "A1B2", "request_id_prefix": "ef" * 6}),
     (fec.FleetInvitationExpired("x"), {"status": "expired"}),
     (fec.FleetInvitationUnknown("404"), {"status": "unknown"}),
+    (fec.FleetInvitationMismatch(), {"status": "mismatch"}),
     (httpx.ConnectError("no route"), {"status": "unreachable", "where": "auto.network"}),
     (httpx.ReadTimeout("slow"), {"status": "unreachable", "where": "auto.network"}),
     (fec.FleetEnrollmentClientError("offline"), {"status": "unreachable", "where": ""}),

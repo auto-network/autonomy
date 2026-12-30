@@ -118,6 +118,27 @@ def test_what_is_not_prose_can_be_shown_as_what_it_is():
     table, code, picture, item = np.split(
         "| Day | **Who** |\n|---|:-:|\n| Fri | a \\| [Sam](/a) |\n\n```py\na = 1\n\nb\n```\n\n![Shed](graph://ab12cd34-567)\n\n- [x] Swept.\n")
     assert table["rows"] == [[[{"t": "Day"}], [{"t": "Who", "b": True}]], [[{"t": "Fri"}], [{"t": "a | "}, {"t": "Sam", "h": "/a"}]]]
-    assert code["text"] == "a = 1\n\nb" and picture["image"] == {"alt": "Shed", "src": "/api/attachment/ab12cd34-567"}
+    assert code["text"] == "a = 1\n\nb" and picture["images"] == [{"alt": "Shed", "src": "/api/attachment/ab12cd34-567"}]
     assert item["sentences"][0]["spans"] == [{"t": "\u2611 Swept."}]
-    assert "image" not in np.split("![x](https://x.example/a.png)")[0]
+    assert "images" not in np.split("![x](https://x.example/a.png)")[0]
+
+
+def test_a_line_of_pictures_is_a_gallery_and_a_design_link_alone_is_the_design():
+    design = "3c7e290b-509e-488c-b04f-ed16569efbdf"
+    body = (f"Look:\n![One](graph://ab12cd34-567) ![Two](graph://ab12cd34-568)\n[The new page](/design/{design}?machine=studio)\n"
+            f"Words after, with [the same](/design/{design}) link among them.")
+    words, gallery, shown, after = np.split(body)
+    assert words["kind"] == "paragraph" and after["kind"] == "paragraph"
+    assert [(p["alt"], p["src"]) for p in gallery["images"]] == [("One", "/api/attachment/ab12cd34-567"), ("Two", "/api/attachment/ab12cd34-568")]
+    assert shown["design"] == {"title": "The new page", "path": f"/design/{design}?machine=studio"}
+
+
+def test_a_saved_text_about_a_screen_without_a_picture_is_told_how_to_add_one(capsys):
+    from tools.graph import cli
+    cli._say_warnings({"content": "The page has a button. Tap the card to open it."})
+    assert "--gallery FOLDER" in capsys.readouterr().out
+    for quiet in ("The relay counts bytes each hour and stores the sum.",
+                  "The page has a button. Tap the card. ![The card](graph://ab12cd34-567)",
+                  "The page has a button. Tap the card. [The card](/design/3c7e290b-509e-488c-b04f-ed16569efbdf)", None):
+        cli._say_warnings({"content": quiet})
+        assert capsys.readouterr().out == ""

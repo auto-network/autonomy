@@ -24,8 +24,8 @@ keys:
       snapshot: Total and unbounded, across every organization.
       live: "No."
       revoke: >-
-        None. The remedy is personal-root rotation, which requires the old
-        root, the new root, and the enrolled recovery key
+        None. The remedy by design is personal-root rotation, which requires
+        the old root, the new root, and the enrolled recovery key
         (make_rotation in tools/network/idkit/root_rotation.py).
       bound: None.
     seals_to:
@@ -60,7 +60,7 @@ keys:
         receives no capability grants.
       snapshot: No content.
       live: "Yes — it must reach the ledger or registry to be used."
-      revoke: Org-vouch or dual-signed org-root rotation; both are ceremonies.
+      revoke: By design, org-vouch or dual-signed org-root rotation; both are ceremonies.
       bound: The ceremony.
     code:
       - tools/network/ledger/fold.py:_h_key_rotate
@@ -84,7 +84,7 @@ keys:
         registry rebind.
       snapshot: Nothing; it signs and never decrypts.
       live: "Yes — its signatures must reach the ledger and the registry."
-      revoke: A dual-signed org-root rotation that declares a new recovery key.
+      revoke: By design, a dual-signed org-root rotation that declares a new recovery key.
       bound: The ceremony.
     seals_to:
       - recipient: recovery_slot_recipient
@@ -117,7 +117,7 @@ keys:
         recovery capability, independent of the normal factor policy.
       live: "No."
       revoke: >-
-        Replacement with the code in hand runs replace_recovery_slot
+        By design, replacement with the code in hand runs replace_recovery_slot
         (tools/network/idkit/root_factor_policy.py). Regeneration with the
         code lost is the witnessed succession window: declaration, blocking
         alert, cancellation or veto, completion after the window.
@@ -149,7 +149,7 @@ keys:
         recovery-code succession declarations.
       snapshot: Nothing; it signs and never decrypts.
       live: "Yes — its signatures must reach a verifier."
-      revoke: Recovery-code succession (the witnessed window).
+      revoke: By design, recovery-code succession (the witnessed window).
       bound: The acts it co-signs.
     code:
       - tools/network/idkit/recovery.py:recovery_signing_key
@@ -172,9 +172,9 @@ keys:
       purpose: autonomy.recovery.member-sign.v1
     descriptor:
       reaches: >-
-        Exactly one act: the recovery-authorized door of member.rekey. The
-        genesis_id in the derivation keeps an identical printed code from
-        linking personas across organizations.
+        Exactly one act: the recovery-authorized door of member.rekey. With
+        the genesis_id in the derivation, one printed code gives a different
+        key in each organization.
       snapshot: Nothing — no plaintext, no content, no authority beyond the one door.
       live: "Yes — the rekey event must reach the ledger fold."
       revoke: >-
@@ -386,11 +386,11 @@ keys:
     descriptor:
       reaches: >-
         Authorship of the persona's ledger events and key-control records in
-        one organization. The genesis_id input keeps personas unlinkable
-        across organizations.
+        one organization. With the genesis_id input, a person has a different
+        key in each organization.
       snapshot: Authority to sign as the persona until rekeyed away.
       live: "Yes — records must reach honest nodes."
-      revoke: member.rekey moves the persona to a new key.
+      revoke: By design, member.rekey moves the persona to a new key.
       bound: The persona's membership.
     code:
       - tools/network/idkit/persona.py:derive_persona
@@ -797,7 +797,7 @@ keys:
       reaches: >-
         The host's membership in one organization: it is the key an
         administrator invites, and it signs the host's member.claim. The
-        genesis_id input keeps a host's keys unlinkable across organizations.
+        genesis_id input gives a host a different key in each organization.
       snapshot: Authority to act as the host member until it is removed.
       live: "Yes — its records must reach honest nodes."
       revoke: Removal of the host from the organization's ledger.
@@ -1013,7 +1013,7 @@ keys:
       reaches: Persona-required Settings writes in the personal store (replacing an existing secured secret, any change to access).
       snapshot: Authority to sign those writes until the personal root rotates.
       live: "Yes — rows must reach the operator's other machines."
-      revoke: Personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.
+      revoke: By design, personal-root rotation (idkit/root_rotation.py) changes root_pub, hence the personal genesis id and the persona; there is no separate revocation record.
       bound: The personal store.
     code: []
     crib: ["§11"]
@@ -1393,6 +1393,7 @@ mutations:
     proofs:
       - {framework: tamarin, theory: VaultRecoveryRace, lemma: recovery_beats_thief}
       - {framework: tamarin, theory: VaultRecoveryRace, lemma: recovery_key_secret}
+    notes: The rule is built; no dashboard page or route writes this event.
 
   fold.key_rotate:
     source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_key_rotate}
@@ -1406,6 +1407,7 @@ mutations:
       writes: [rotation record]
     refusals: [not-root, rotate-wrong-old, bad-continuity, recovery-not-enrolled, recovery-sig-bad, recovery-continuity-missing, bad-recovery-continuity, recovery-continuity-not-declared]
     crib: ["§8", "§9"]
+    notes: The rule is built; no dashboard page or route writes this event.
 
   fold.member_credential:
     source: {kind: fold, file: tools/network/ledger/fold.py, symbol: _h_member_credential}
@@ -1493,6 +1495,7 @@ mutations:
       the registry rebind gate (tools/network/registry/app.py, which
       resolves the pinned recovery key server-side) and the fleet's
       root-signed RosterEntry acceptance (tools/network/fleet_roster.py).
+      The operation is built; no dashboard page or route calls it.
 
   passkey.enroll:
     source: {kind: ceremony, file: tools/network/idkit/enrollment.py, symbol: mint}
@@ -2702,8 +2705,8 @@ artifacts:
     home: the actor's machine
     code: [tools/dashboard/server.py:api_orgs_create]
   sealed_org_root:
-    description: The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row does not replicate, so a joiner never holds it.
-    store: NETWORK_ORG_KEY_SET_ID Setting (not replicated)
+    description: The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row is @own_computers_only, so it goes to no other member; a joiner never holds it.
+    store: NETWORK_ORG_KEY_SET_ID Setting (@own_computers_only — goes to no other member)
     home: the actor's machine
     code: [tools/dashboard/network_routes.py:post_sealed_org_key]
   checkpoint_seed:

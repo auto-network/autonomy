@@ -73,7 +73,7 @@ def test_a_silent_server_ends_it_with_that_reason_and_leaves_nothing_half(served
     assert time.monotonic() - began < 5
     from tools.dashboard import launch_failures
     assert launch_failures._named(failed.value.kind, failed.value.about)["reason"] == (
-        "Its code stopped coming: nothing for 1 seconds.")
+        "Fetching the code stalled: no data for 1 seconds.")
     assert not [p for p in (tmp_path / "repos").rglob("*") if p.is_dir() and p.name.endswith((".git", ".partial"))]
     served.silent.clear()
     clone = _fetch(served, tmp_path)

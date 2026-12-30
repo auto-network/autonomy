@@ -53,6 +53,7 @@ from .registry import (
     field,
     home,
     keyed_per_entity,
+    own_computers_only,
     singleton,
     vaulted,
     written_by,
@@ -212,7 +213,15 @@ def _require_iso_ts(payload: dict, key: str, cls_name: str) -> str:
 #: passing state="raw" by hand is a convention; a band is enforced at
 #: write, at promote, and at the federated read, each of which fails
 #: independently.
+#:
+#: Own-computers-only: the row seals the org root to owner_kem_pub, a recipient
+#: key derived from the owner's PERSONAL root (see the class docstring and the
+#: sealed_org_root entry in tools/network/keyreg/registry.yaml). It is the
+#: owner's own secret, sealed to their own key; no other member needs it.
+#: @own_computers_only keeps it off the member surface (the MEMBER projection is
+#: derived from the marked sets).
 @home("organization")
+@own_computers_only
 @publication_band(max="raw")
 @singleton(key="default")
 @written_by("dashboard")
@@ -1659,8 +1668,8 @@ class NetworkPersonaV1(SettingSchema):
         description=(
             "The persona's Ed25519 PUBLIC key (64 lowercase hex = the key "
             "id): HKDF-SHA256(personal_root_seed, salt=persona-v1, "
-            "info=genesis_id). Deterministic within an org and unlinkable "
-            "across orgs. This is the stable member id bound at claim time — "
+            "info=genesis_id). Deterministic within an org, and a different "
+            "key in each org. This is the stable member id bound at claim time — "
             "NOT the rotatable current signing key, which diverges from it at "
             "the first rekey."
         ),
@@ -1732,14 +1741,13 @@ class NetworkOrgRecoveryKeyV1(SettingSchema):
     The key is the organization's declared recovery factor: its public half
     is in the ledger genesis (``recovery.recovery_pub``) and at the registry,
     and every root rotation needs its co-signature. Minted fresh per
-    organization at founding, so recovery keys never link one person's
-    organizations; its seed is sealed to the recipient key of the founder's
-    personal recovery code (the armor's recovery slot), so only the printed
-    code opens it, and a later theft of the root, the password or the
-    machine does not.
+    organization at founding, a different one for each; its seed is sealed to
+    the recipient key of the founder's personal recovery code (the armor's
+    recovery slot), so only the printed code opens it, and a later theft of
+    the root, the password or the machine does not.
 
-    Home: the operator's own database, so every machine of theirs can recover
-    the organization. Key: the organization's genesis id, the event the
+    Home: the operator's own database, so it is on every machine of theirs. No
+    step of the product uses it. Key: the organization's genesis id, the event the
     recovery key is declared in. Ciphertext and public halves only.
     """
 

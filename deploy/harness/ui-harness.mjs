@@ -324,8 +324,9 @@ function fill(person,values){
 }
 // The first set-up, from the first screen to its organization step (Create an
 // organization / Just me for now / I have an invitation): the splash, the
-// name, Reach your dashboard (This computer only), Three ways back in (the
-// recovery code saved, the password, no passkey), Your vault. One place for
+// name, the three steps ahead, Reach your dashboard (This computer only),
+// Three ways back in (the recovery code saved, the password, no passkey),
+// Your vault, the screens that follow it. One place for
 // workflow.mjs and fleet-workflow.mjs. Returns the recorded address; with
 // stopAtReach it stops at Reach your dashboard, before a choice is made there.
 function onboardToOrganization(person,{name,password,stopAtReach=false},step=(label,fn)=>fn()){
@@ -337,7 +338,8 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
   // The splash is shown once in each browser.
   step('begin '+person+' onboarding',()=>{if(!js(person,`!!document.querySelector('[data-testid="welcome-name"]')`))tap(person,'[data-testid="welcome-get-started"]','[data-testid="welcome-name"]',undefined,20000);});
   step('submit '+person+' name',()=>{fill(person,{'[data-testid="welcome-name"]':name});
-    return tap(person,'[data-testid="welcome-name-continue"]','[data-testid="welcome-reach-local"]','[data-testid="welcome-reach-error"]',20000);});
+    tap(person,'[data-testid="welcome-name-continue"]','[data-testid="welcome-steps-continue"]','[data-testid="welcome-reach-error"]',20000);
+    return tap(person,'[data-testid="welcome-steps-continue"]','[data-testid="welcome-reach-local"]','[data-testid="welcome-reach-error"]',20000);});
   if(stopAtReach)return null;
   step(person+' chooses this computer only',()=>tap(person,'[data-testid="welcome-reach-local"]',null));
   // The key is made at this tap.
@@ -351,18 +353,29 @@ function onboardToOrganization(person,{name,password,stopAtReach=false},step=(la
     if(js(person,`!!document.querySelector('[data-testid="ways-passkey-none"]')`))return tap(person,'[data-testid="ways-passkey-none"]','[data-testid="welcome-vault-continue"]',wrong);
     tap(person,'[data-testid="ways-passkey-later-button"]','[data-testid="ways-continue"]',wrong);
     return tap(person,'[data-testid="ways-continue"]','[data-testid="welcome-vault-continue"]',wrong);});
-  step(person+' continues past your vault',()=>tap(person,'[data-testid="welcome-vault-continue"]','[data-testid="welcome-create"], [data-testid="welcome-just-me"], [data-testid="welcome-join"]'));
+  // After Your vault come screens that only some set-ups show, then the
+  // organization step.
+  step(person+' continues past your vault',()=>{
+    const organization='[data-testid="welcome-create"], [data-testid="welcome-just-me"], [data-testid="welcome-join"]';
+    const between=['[data-testid="welcome-vault-allowed"]','[data-testid="welcome-steps-continue"]'];
+    const next=[...between,organization].join(', ');
+    tap(person,'[data-testid="welcome-vault-continue"]',next);
+    for(const screen of between)
+      if(js(person,`!!document.querySelector('${screen}')`))tap(person,screen,screen===between[0]?between[1]+', '+organization:organization);
+  });
   // The address recorded at Reach your dashboard, as the dashboard has it:
   // the new look shows it on the later steps only while the person waits for it.
   return js(person,`(async()=>{const r=await fetch('/api/network/remote-access/status',{cache:'no-store'});const b=await r.json();return (b.status||{}).origin||'';})()`);
 }
-// Step 6 of the onboarding, Software updates, ends the set-up: "Go to your
-// dashboard without a session" (no assistant is signed in here). It leads to
-// the front page, which is the whole app with its header; a front page
-// without one is the fault a new person would meet, so the run fails on it.
+// The end of the set-up. No assistant is signed in here, so step 3 is left by
+// "Go to your dashboard without a session" on the screen that offers the
+// agents. It leads to the front page, which is the whole app with its header; a
+// front page without one is the fault a new person would meet, so the run fails
+// on it.
 function finishSetup(person){
-  // While the session images aren't ready the way out sits under them.
-  tap(person,'[data-testid="welcome-step6-skip"], [data-testid="welcome-images-skip"]',null);
+  // The list of steps stands between the organization step and the agents.
+  if(js(person,`!!document.querySelector('[data-testid="welcome-steps-continue"]')`))tap(person,'[data-testid="welcome-steps-continue"]','[data-testid="welcome-step6-skip"]');
+  tap(person,'[data-testid="welcome-step6-skip"]',null);
   for(let i=0;i<40;i++){
     command('sleep',['0.25']);
     try{if(js(person,'location.pathname')!=='/welcome')break;}catch{/* between two pages */}

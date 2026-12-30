@@ -57,7 +57,7 @@ def _record_stopped_run(row: dict) -> None:
     from agents import dispatch_db
     from tools.dashboard.plugins.summary import activity
     from tools.data_paths import resolve_store
-    reason = "A kind of agent work started too often and stopped itself. The home screen says which."
+    reason = "Agent work stopped at its start limit. Details on the front page."
     run_id = f"use-stopped-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(row['at']))}-{uuid.uuid4().hex[:6]}"
     out_dir = resolve_store("agent_runs") / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -99,7 +99,7 @@ def _runs_link(row: dict) -> dict:
 LINK_LABELS = {"document.review": "See the documents read"}
 
 NAMELESS = {"ask": "Agent work in another organization stopped itself. Keep it stopped?",
-            "why": "It started more often than its limit. Nothing new starts. Work already running finishes."}
+            "why": "Start limit reached. Running work finishes."}
 
 
 def card(row: dict, *, named: bool) -> dict:
@@ -115,7 +115,7 @@ def card(row: dict, *, named: bool) -> dict:
                       "note": "Nothing new starts until you let it run again."}},
             {"id": "run", "label": "Let it run again",
              "then": {"title": "Running again",
-                      "note": "The same limit applies, so it stops itself again if it speeds up."}},
+                      "note": "The same limit applies."}},
         ],
     }
 

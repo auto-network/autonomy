@@ -110,6 +110,11 @@ def _stored_selection() -> tuple[str | None, str | None]:
     return machine_id, None
 
 
+def selected() -> str | None:
+    """The machine that was written down for the shared duties, removed or not."""
+    return _stored_selection()[0]
+
+
 def state() -> TunnelServerState:
     """Return whether this installation may own auto.network connectors.
 
@@ -202,13 +207,21 @@ def state() -> TunnelServerState:
     else:
         selection_reason = "selected"
         if selected not in active:
-            return TunnelServerState(
-                False,
-                True,
-                "assignment-inactive",
-                selected_machine_id=selected,
-                active_machine_count=len(active),
-            )
+            if not any(entry.kind == fleet_roster.EntryKind.KICK and entry.machine_id == selected
+                       and entry.personal_root_pub == root_pub for entry in entries):
+                # Not removed but unknown so far, as in a first copy.
+                return TunnelServerState(
+                    False,
+                    True,
+                    "assignment-inactive",
+                    selected_machine_id=selected,
+                    active_machine_count=len(active),
+                )
+            # The selected machine was removed. Whoever removes it writes itself
+            # here (fleet_enrollment_routes); where that hasn't arrived, or a
+            # late word of the removed one stands, every machine comes to the
+            # same answer from the roster alone.
+            selected, selection_reason = min(active), "selected-was-removed"
 
     if local is None:
         return TunnelServerState(
@@ -344,7 +357,8 @@ def tunnel_serving_permitted() -> tuple[bool, str]:
     ``allowed`` to enable tunnels would let every machine refresh a
     single-use credential concurrently.
 
-    Only two of ``state()``'s reasons are about designation. This permits those
+    Only two of ``state()``'s reasons are about designation; a designation that
+    names a removed machine is settled in ``state()`` itself. This permits those
     and nothing else, so a machine that is mid-join, holds no personal root, or
     has an unreadable, empty or invalid roster still may not serve.
 

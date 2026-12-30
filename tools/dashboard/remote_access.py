@@ -326,7 +326,7 @@ def request_came_through_gateway(headers, relay_origin: str | None) -> bool:
 async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | None = None,
                   label: str | None = None, request_origin: str | None = None,
                   origin: str | None = None, name: str | None = None,
-                  domain: str | None = None) -> dict:
+                  domain: str | None = None, own_domain: str | None = None) -> dict:
     """Perform the whole publish deterministically and idempotently.
 
     ``autonomy``: reserve the origin (or reuse it), bind this dashboard as the
@@ -336,7 +336,8 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
     returns the same origin and makes no second reservation. ``name`` is the
     person's own name on the network, under ``domain`` (own_name.py): it is claimed first, and
     when it can't be had nothing here has changed. Somebody who has one keeps
-    publishing under it, also when a later call doesn't say it again. Without
+    publishing under it, also when a later call doesn't say it again.
+    ``own_domain`` is a domain of the person's own instead (own_domain.py). Without
     a name, and without an address from before, it is refused (``name_needed``).
     ``tailscale`` / ``local``: record the validated origin the operator
     reached the dashboard on, and PAUSE the relay publication if one exists so
@@ -372,11 +373,13 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
     app = app_label if app_label is not None else _app_label_before(previous) or DEFAULT_APP_LABEL
     zone = None
     if org == DEFAULT_PUBLISHER:
-        from tools.dashboard import own_name
+        from tools.dashboard import own_domain as own_domain_, own_name
 
         service_publication.validate_app_label(app)     # before a name is claimed for it
-        zone = await asyncio.to_thread(*((own_name.claim, name, domain) if name is not None
-                                         else (own_name.recorded,)))
+        zone = await asyncio.to_thread(*(
+            (own_domain_.of, own_domain) if own_domain is not None
+            else (own_name.claim, name, domain) if name is not None
+            else (lambda: own_domain_.in_use() or own_name.recorded(),)))
         if zone is None:
             # An address with the digits of the key is nobody's choice: only
             # who has one already goes on under it.
@@ -386,7 +389,7 @@ async def publish(mode: str, *, org: str = DEFAULT_PUBLISHER, app_label: str | N
                 raise service_publication.ServicePublicationError("name_unavailable", 409) from exc
             if not from_before:
                 raise service_publication.ServicePublicationError("name_needed", 409)
-    elif name is not None:
+    elif name is not None or own_domain is not None:
         raise service_publication.ServicePublicationError("name_refused", 409)
     reservation, _created = await asyncio.to_thread(
         service_publication.reserve_origin, org, app, zone, persona_slug=label)
@@ -718,7 +721,7 @@ def _what_the_question_needs() -> dict:
         bound = None
     from tools.dashboard import own_name
 
-    return {"domains": list(own_name.DOMAINS), "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
+    return {"domains": list(own_name.BEFORE_ASKING), "bound_label": bound, "tailnet_origin": suggested_tailnet_origin(),
             "default_machine": default_machine_label(), "address": address_preview()}
 
 

@@ -302,6 +302,9 @@ class WhisperLiveClient:
     # emitted segment start) is kept as a belt-and-braces lower bound.
     _cutoff_ms: int = field(default=0, init=False, repr=False)
     _max_start_ms: int = field(default=0, init=False, repr=False)
+    #: Where in the sound the segment begins whose callback runs now. The page tells
+    #: by it whether a partial is the sentence it knows or another one.
+    segment_start_ms: int | None = field(default=None, init=False, repr=False)
     _audio_sent_ms: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -663,6 +666,7 @@ class WhisperLiveClient:
                 if trimmed is None:
                     continue
                 key = trimmed
+            self.segment_start_ms = key[0]
             if _is_completed(seg):
                 if any(
                     e.start_ms == key[0] and e.text == key[1]

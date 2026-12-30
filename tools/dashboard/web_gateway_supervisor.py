@@ -185,6 +185,10 @@ async def _connector_ready(org: str) -> bool:
     return result.get("ok") is True and result.get("serving") is True
 
 
+#: Publications whose stored address can't be used, each said once.
+_unusable: set[str] = set()
+
+
 def _desired_hostname_leases() -> dict[str, dict[str, str]]:
     """Return the complete Settings-authorized hostname set per organization.
 
@@ -203,9 +207,18 @@ def _desired_hostname_leases() -> dict[str, dict[str, str]]:
                 and row.get("reservation_id") in target_ids
             ):
                 reservation_id = row["reservation_id"]
-                leases[reservation_id] = service_gateway.reservation_hostname(
-                    org, reservation_id
-                )
+                try:
+                    leases[reservation_id] = service_gateway.reservation_hostname(
+                        org, reservation_id
+                    )
+                except service_publication.ServicePublicationError:
+                    continue            # released since the list was read
+                except ValueError as exc:
+                    # Its own address only: every other one keeps its lease.
+                    if reservation_id not in _unusable:
+                        _unusable.add(reservation_id)
+                        logger.warning("Publication %s of %s has no usable address: %s",
+                                       reservation_id, org, exc)
         desired[org] = leases
     return desired
 

@@ -14,6 +14,7 @@ import time
 from tools.dashboard import service_certificate, service_publication
 from tools.graph.schemas.namespace_reservation import NAMESPACE_RESERVATION_SET_ID
 from tools.graph.schemas.service_target import SERVICE_TARGET_SET_ID
+from tools.network.registry.domains import PLATFORM_ZONES
 
 
 logger = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ def at_weekly_limit(error: str) -> bool:
     if match is None:
         return False
     named = match.group(1).lower().strip(".")
-    return f".{service_publication.SERVE_BASE_DOMAIN}".endswith(f".{named}")
+    return any(f".{shared}".endswith(f".{named}") for shared in PLATFORM_ZONES)
 
 
 def failure_hold_seconds(error: str, consecutive: int, now: float) -> float:

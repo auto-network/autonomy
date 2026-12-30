@@ -231,11 +231,56 @@ def test_tls_selfsigned_generation(tmp_path):
     ).stdout
     assert "unit.test" in subject
 
+    from tools.dashboard import tls_certificate
+    assert tls_certificate.read_certificate(crt).own is True      # the mark is really in it
+
     # Second run leaves the pair untouched.
     before = crt.read_bytes()
     second = initialize(tmp_path, first_org="acme", tls_domain="unit.test")
     assert {s.action for s in second.steps if s.name == "tls"} == {EXISTS}
     assert crt.read_bytes() == before
+
+
+from tools.dashboard.tls_certificate import OWN_ORGANIZATION  # noqa: E402
+
+
+def _pair(data, days, *, names="DNS:localhost,DNS:box", issuer=None, ours=True):
+    """A certificate that runs *days* more, signed by itself or by another."""
+    data.mkdir(exist_ok=True)
+    crt, key = data / "tls.crt", data / "tls.key"
+    sign = [] if issuer is None else ["-CA", str(issuer / "tls.crt"), "-CAkey", str(issuer / "tls.key")]
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", str(days), "-nodes", "-keyout", str(key), "-out", str(crt),
+                    "-subj", f"/O={OWN_ORGANIZATION}/CN=box" if ours else "/CN=box", "-addext", f"subjectAltName={names}", *sign], capture_output=True, check=True)
+    return crt.read_bytes(), key.read_bytes()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
+@pytest.mark.parametrize("days,theirs,renews", [(20, "", True), (1, "", True), (30, "", False), (5, "issued", False), (5, "homemade", False)])
+def test_a_start_renews_the_certificate_made_here_in_time(tmp_path, days, theirs, renews):
+    """One that somebody put there is never touched, however soon it runs out."""
+    data = tmp_path / "data"
+    if theirs == "issued":
+        _pair(tmp_path / "ca", 400, ours=False)
+    before = _pair(data, days, **{"": {}, "homemade": {"ours": False},             # self-signed, for localhost, as every guide has it
+                                  "issued": {"ours": False, "names": "DNS:box.tail1.ts.net", "issuer": tmp_path / "ca"}}[theirs])
+    report = initialize(tmp_path, first_org="acme")
+    assert {s.name: s.action for s in report.steps}["tls"] == (CREATED if renews else EXISTS)
+    after = ((data / "tls.crt").read_bytes(), (data / "tls.key").read_bytes())
+    assert (after[0] != before[0] and after[1] != before[1]) if renews else after == before
+    pub = lambda *a: subprocess.run(["openssl", *a], capture_output=True, check=True).stdout  # noqa: E731
+    assert pub("x509", "-in", str(data / "tls.crt"), "-noout", "-pubkey") == pub("pkey", "-in", str(data / "tls.key"), "-pubout")
+    assert (data / "tls.key").stat().st_mode & 0o777 == 0o600 or not renews
+    assert not list(data.glob("*.new"))
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
+def test_a_renewal_that_fails_leaves_the_pair_that_is_served(tmp_path, monkeypatch):
+    before = _pair(tmp_path / "data", 3)
+    from tools.init import first_run
+    monkeypatch.setattr(first_run.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no"))
+    report = first_run.InitReport(str(tmp_path))
+    first_run._init_tls(tmp_path / "data", report, domain=None)
+    assert ((tmp_path / "data" / "tls.crt").read_bytes(), (tmp_path / "data" / "tls.key").read_bytes()) == before
 
 
 @pytest.mark.skipif(

@@ -14,12 +14,12 @@ Your §1 task list, rendered. Redraw it after each step completes:
 
 ```
  Autonomy — standing up your node
- ✓ Preflight          docker 27, 14GB free
+ ✓ Preflight          docker 27, 40GB free
  ✓ Consent            approved
  ▶ Install            building image (~3 min)
  · Verify claims
  · Your identity      (browser — you hold the keys)
- · First workspace
+ · First session
  · Choose your path
 ```
 

@@ -10,9 +10,10 @@ There is no account with us, and your work stays on your machines.
 > edges, and keep a backup: open **Backup** in the menu and choose where it
 > goes, best another disk. From then on Autonomy makes one a day; until you
 > choose, it makes none. How to bring one back: [`DEPLOY.md`](DEPLOY.md),
-> "Portable snapshot and restore". An organization you haven't shared yet can
-> only be opened to others from the computer you created it on. Without a backup
-> of that computer it stays yours alone.
+> "Portable snapshot and restore". If you lose your computer and have no backup,
+> nobody can restore the key of an organization you created. A second computer of
+> yours gets that key too, but doesn't replace a backup: what you delete on one is
+> deleted on the other.
 
 ## What you need
 
@@ -53,8 +54,9 @@ bash install-published.sh --lock <address of the release's .env file>
 Either asks before it changes anything and prints the address to open. At first
 only this computer can open it. For your phone or another computer you choose a
 way at the first set-up: an address at auto.network, or your own Tailscale
-network, where you set up HTTPS in Tailscale first. After this computer
-restarts, sign in on it once. Until then your address doesn't answer.
+network, where you set up HTTPS in Tailscale first. At times auto.network isn't
+taking new users. The set-up then says so, and you go on without it. After this
+computer restarts, sign in on it once. Until then your address doesn't answer.
 `--open-to-network` also makes it reachable from the other devices in your local
 network, but not on Windows.
 
@@ -99,6 +101,10 @@ recorded on a new installation in December 2026:
 
 Off until you switch it on:
 
+- **The maker of the AI you signed in to**, from the moment you press **Launch
+  Auto** at the end of the set-up: Auto starts and says hello, on your plan.
+- **auth.openai.com**, about twice a day, if you signed in to ChatGPT: to keep
+  that sign-in valid.
 - **api.anthropic.com**, every 15 minutes for each Claude account, a message of
   one token on your plan that shows how much of it is left.
 - **openrouter.ai**, if you store a key for it: the questions your assistants
@@ -137,5 +143,7 @@ worked with stay in its memory.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): report a problem, suggest something, take part
 - [`SECURITY.md`](SECURITY.md): report a weakness
 - [`THIRD-PARTY.md`](THIRD-PARTY.md): the parts made by others
-- **Terms of use:** not settled in this repository yet. Until a file `LICENSE`
-  is here, none are granted.
+- [`LICENSE`](LICENSE): the MIT licence. Everybody may use Autonomy, change it
+  and pass it on, also in products that cost money. Keep the licence text with
+  it. The parts made by others keep their own licences, and names and logos
+  aren't in it.

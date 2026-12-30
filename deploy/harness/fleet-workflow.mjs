@@ -111,7 +111,7 @@ createWorkflow({scope:'personal-fleet',initialServices:['alice'],output:process.
   withStep('alice','start org create',()=>action('alice','[data-testid="welcome-create"]',{},'#create-org-name'));
   withStep('alice','submit org name',()=>action('alice','#create-org-submit',{'#create-org-name':orgName},'.or-in-bare','#create-org-error'));
   // A connected organization closes its screen at once and the set-up moves on.
-  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':password},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"]','#create-org-error',30000));
+  withStep('alice','confirm org creation',()=>action('alice','.or-ok',{'.or-in-bare':password},'[data-testid="welcome-software-updates"], [data-testid="create-org-unregistered"], [data-testid="welcome-steps-continue"]','#create-org-error',30000));
   save('alice','fleet-organization-created',browser('alice','snapshot','-i'));
   const created=withStep('alice','read the created organization',()=>js('alice',`(async()=>{
     const r=await fetch('/api/orgs');const j=await r.json();const list=(Array.isArray(j)?j:(j.orgs||[])).map(o=>o.org||o);

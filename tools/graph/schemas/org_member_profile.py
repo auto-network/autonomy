@@ -16,10 +16,9 @@ org's shared fact, synced to members' replicas via publication state.
 CARDINALITY — one row per member. KEY — the member's ORG-SCOPED
 persona public key (autonomy.network.persona: HKDF-derived from the
 personal root and this org's genesis — deterministic within the org,
-unlinkable across orgs). Founders have one too, written at the found
+a different key in each org). Founders have one too, written at the found
 ceremony. The personal root public key NEVER keys or appears in org
-data: that would link one person's memberships across organizations,
-the exact linkage persona derivation exists to remove.
+data: it is one and the same for all of a person's organizations.
 """
 from __future__ import annotations
 
@@ -39,7 +38,7 @@ SYNOPSIS = {
         "Org member directory: one presentation row per member (display "
         "name chosen for this org, optional avatar/color/byline), keyed by the "
         "member's org-scoped persona public key (autonomy.network.persona; "
-        "never the cross-org-linkable personal root). "
+        "never the personal root). "
         "Presentation only — authority stays in the ledger."
     ),
     "nouns": [

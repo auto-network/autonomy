@@ -53,17 +53,17 @@ yourself, slower, from here.
 [outer] 4. Verify the claims; show receipts (§5, /install/verify.md)
 [outer] 5. Identity hand-off — human + browser only (§6)   [BLOCKED ON HUMAN]
 [outer] 6. If an invitation is in hand: they paste its link there (§6a)
-[outer] 7. Connect the first workspace (§7)
-[outer] 8. Launch the onboarding session; pass the baton (§7)
-[inner] 9. Seed the graph from the user's own work (propose, never act) (§8)
-[inner] 10. Build out the chosen garden path (§8)
-[inner] 11. Write the "how I set this up" note into the new graph (§9)
-[outer] 12. Install the autonomy skill into this harness; recede (§9)
+[outer] 7. Launch the onboarding session; pass the baton (§7)
+[inner] 8. Seed the graph from the user's own work (propose, never act) (§8)
+[inner] 9. Build out the chosen garden path (§8)
+[inner] 10. Write the "how I set this up" note into the new graph (§9)
+[outer] 11. Install the autonomy skill into this harness; recede (§9)
 ```
 
 ## 2. What Autonomy is (and preflight)
 
-**Autonomy is software a person owns.** A self-hosted node — dashboard,
+**Autonomy is software a person owns.** It is open source, under the MIT licence
+(`LICENSE` in the source). A self-hosted node — dashboard,
 knowledge graph, agent-session runner — where no central server holds
 accounts or data. Identity is a cryptographic key the user holds, never an
 account that can be suspended. Organizations are tamper-evident ledgers of
@@ -78,13 +78,18 @@ that persists. That's the honest pitch, and §5 is how you check the rest.
 
 **Preflight — observe before asking** (all read-only):
 
+- On a Mac or on Windows read its platform page first
+  ([mac.md](/install/platform/mac.md), [wsl2.md](/install/platform/wsl2.md)), and
+  tell the user what it says hasn't been tried there.
 - Platform and resources: Linux, macOS, or WSL2; Docker present
   (`docker --version`, `docker compose version`); about 20 GB of free disk.
-  Docker with Compose is the only host prerequisite (Docker Engine 26 or later,
+  Docker with Compose is what Autonomy itself needs (Docker Engine 26 or later,
   API 1.45: the node mounts two directories of its code volume by subpath, and
   both installers refuse an older daemon by name): tmux, Claude Code and
   every other session tool run inside the node's containers, including the
-  operator's host terminal.
+  operator's host terminal. On the machine, Path A (§4) also needs `git` and
+  Python 3, Path B only `curl`. The check of the subnet below and the receipts in
+  §5 need `git` and Python 3 on either path. Skip those checks if one is missing.
 - **Already installed?** `docker ps -a --filter name=autonomy-dashboard-1`. If it
   is there, your job is handoff or an update (§10), not installation: tell the
   user.
@@ -163,6 +168,18 @@ the host") — same first-run behavior, different storage backing.
 Autonomy itself is built on the machine, and the images' signature is checked.
 Path A builds everything from the source, for a user who wants to run what they
 can read. The rest of this document is the same for both.
+
+**Add `--yes` to the command** when you run it and nobody can type an answer into
+it. The installer asks before it changes anything; without an answer it stops, and
+nothing is installed. The user's yes to your briefing (§3) is that answer.
+
+**To keep their AI sign-ins out,** give the installer an empty folder in place of
+their home:
+
+```bash
+mkdir -p "$HOME/autonomy-no-sign-ins"
+# then add to either command: --host-home "$HOME/autonomy-no-sign-ins"
+```
 
 **Path A — build from the source:**
 
@@ -257,6 +274,19 @@ each assistant from its maker. What a running node contacts by itself, and how
 to stop it, is the table in the source's `README.md`; tell the user before
 they agree. Verify all of this — §5.
 
+**The installer ends before everything is ready.** The dashboard answers, but the
+images sessions run in are still being built, about ten minutes, longer on a slow
+connection. Tell the user, and that they can set Autonomy up meanwhile (§6). This
+says `building`, `ready`, or `failed` and why:
+
+```bash
+docker exec -u autonomy -w /app autonomy-dashboard-1 python3 -c 'from pathlib import Path
+from agents.image_builder import base_state
+s = base_state(Path("/app")); print(s["state"], s["reason"] or "")'
+```
+
+After `failed` the dashboard tries again by itself.
+
 ## 5. Claims and receipts
 
 Do not take this document's word for anything above. The claim table with
@@ -271,35 +301,46 @@ On this machine, open the `http://localhost…` address the installer printed.
 A new dashboard is reachable from this computer only. From another device,
 run the `ssh -L …` line the installer printed and open the
 `http://localhost…/first-setup#code=…` link beside it; or run the installer
-again with `--open-to-network` and use `https://<this-host>:8080`. Until the
+again with `--open-to-network` and use `https://<this-host>:8080` (or the port you
+gave with `--port`). Until the
 dashboard is set up it asks other devices for the setup code, which the
 installer's last lines show and which works once, for 30 minutes. If it ran out, print a new one with
 `docker exec -u autonomy autonomy-dashboard-1 python3 -m tools.dashboard.first_setup`.
 Hand the link to the user only; do not enter the code for them.
 
-**Get started** leads through the set-up in the browser. In this order, the user
+The set-up opens in the browser. In this order, the user
 
 1. gives their name, and a picture if they like;
-2. chooses how they reach the dashboard: **Autonomy Network** (an address at
-   auto.network), **This computer only**, or **My Tailnet**. Autonomy Network asks
+2. finds the dashboard a home: **Autonomy Network** (a public address),
+   **Tailscale / Private VPN**, or **Local machine only**. For a public address they
+   see **Computer name** and **Account name** on one page, both proposed, with
+   **Subdomain** and **Domain** when there is more than one to choose from. They can
+   use a domain of their own. Anybody may see the names. Autonomy Network asks
    once more before it connects. The address is usually there within minutes; in
    rare cases it takes days. Until then they can go on at this computer, and it
    comes by itself. Whoever waits goes on there, so the page moves; for whoever
-   went on here, the front page says when it's ready;
+   went on here, the front page says when it's ready. If the page says
+   **Registration closed**, they press **Continue without it** and use Autonomy at
+   this computer.
+   The way in can be changed later, under Synchronization;
 3. gets three ways back in, on one page: a recovery code to keep, a password, and
    a passkey ("Not now" leaves it for later);
 4. reads how their vault keeps secrets;
 5. creates an organization, joins one, or goes on alone ("Just me for now");
-6. chooses how updates come, and signs in to their assistant. The first session
-   then starts. While the sessions are still being prepared, that can take about
-   ten minutes; it isn't stuck.
+6. signs in to Claude, ChatGPT or Grok, chooses a look for Auto, their first agent,
+   and how updates come, and presses **Launch Auto**. That starts Auto's session at
+   once, on their plan with the maker of the AI they signed in to. The front page
+   opens with Auto's introduction and then cards to fill in, such as "Plan a trip to
+   Lisbon". While the sessions are still being prepared, about ten minutes, the page
+   says "Preparing sessions…" and keeps what they send. Without a sign-in no session
+   starts, and the page says that no assistant is connected yet.
 
 **If the page was closed in between,** nothing is lost: on the same computer, in the
 same browser, the set-up goes on where it stopped. In another browser it needs the
 recovery code, once that is saved. Never advise "Start again" or a new
 installation because a page was closed.
 
-**My Tailnet** needs HTTPS in Tailscale for this computer first
+**Tailscale / Private VPN** needs HTTPS in Tailscale for this computer first
 (`tailscale serve`). The set-up doesn't check it. Without it their browser shows a
 certificate warning at that address, or nothing.
 
@@ -315,8 +356,10 @@ workspaces at once, the fastest route from an empty node to a working one. In
 the set-up, where it offers to create an organization, the user chooses "I have
 an invitation" and pastes the link they were sent. Don't open or convert it for
 them. Before they paste it, tell them: "The other members can then write to your
-sessions there, and your sessions act on it. Join only people you trust with
-that." Somebody in the organization may have to let them in, so do this early,
+sessions there, and your sessions act on it. Members can also change the
+organization's workspaces. Where you trust the organization fully, its workspaces
+decide what a session may do on your computer. Join only people you trust with that."
+Somebody in the organization may have to let them in, so do this early,
 track "watch for admission", and go on with the rest.
 
 ## 7. Sessions — the handover point
@@ -325,8 +368,7 @@ The moment worth designing for: the user watching their own agent work in
 a live session, in their browser, on their node. Autonomy sessions run Claude
 Code, Codex or Grok Build inside containers. The user signs in to theirs at the
 end of the set-up, on the page, with the account they already have; never carry
-a token or a sign-in there yourself. Then connect their most active repository
-as a workspace (dashboard → Workspaces). If one doesn't start, `graph workspace
+a token or a sign-in there yourself. If a workspace doesn't start, `graph workspace
 doctor` in a session says what it still needs.
 
 Then launch a workspace session for the remaining INNER tasks and pass the
@@ -364,7 +406,9 @@ the graph's first searchable content and teaches the loop by existing.
 Then, with consent (it modifies your own harness config), install the
 `autonomy` skill so you remain a competent Autonomy client after today:
 fetch [/install/skill.md](/install/skill.md) and follow its placement
-instructions. Then recede — the node and its dashboard carry on from here.
+instructions. Before you go, tell them: "Your computer makes no backup until you
+choose a place for it on the Backup page." Then recede — the node and its dashboard
+carry on from here.
 
 **Presentation, throughout:** show progress as a simple redrawn checklist
 frame between steps — the format and tone guide is

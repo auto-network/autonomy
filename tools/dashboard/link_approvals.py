@@ -524,6 +524,18 @@ def _cached_grant(token: str, org: str | None) -> dict | None:
     return None
 
 
+def published_token(target_type: str, target_uuid: str, org: str | None) -> str | None:
+    """The token of the link published for this target, while it stands: a
+    revoked link's row is gone."""
+    for m in settings_ops.read_owned_set(
+            NETWORK_LINK_GRANT_SET_ID, org=org,
+            target_revision=NETWORK_LINK_GRANT_REVISION).members:
+        if is_published_grant(m.payload) and m.payload.get("target_type") == target_type \
+                and m.payload.get("target_uuid") == target_uuid:
+            return m.payload["token"]
+    return None
+
+
 # ── post-approval executors ───────────────────────────────────
 
 
@@ -875,7 +887,7 @@ def _link_requirements(org, source_id: str, grant_id: str):
     root_pub = fleet_tunnel_server._personal_root_pub()
     if own_persona is None or root_pub is None:
         return None
-    own_machines = set(fleet_roster.current_roster(root_pub))
+    own_machines = fleet_roster.ever_enrolled(root_pub)
     conn = FleetSyncConnection(str(_org_db_path(org)))
     try:
         return link_requirements(
@@ -1399,14 +1411,18 @@ async def _execute_share_link_revoke_tunnel(row: dict, decision: dict) -> dict:
     if not reply.get("ok") and "unknown link" not in (reply.get("error") or ""):
         return _fail(reply.get("error", "the registry refused the revoke"))
     cleanup = _drop_cached_grant(token, org)
-    if not cleanup["grant_cleanup"] or not cleanup["key_cleanup"]:
+    if not cleanup["grant_cleanup"]:
         return {
             "ok": False, "token_prefix": token[:8],
+            "error": "The link has ended, and nobody can open it any more. Its entry is still "
+                     "on this computer. End the link again to remove the entry.",
             "failed_stage": "local-cleanup", "remote_revoked": True,
             **cleanup,
         }
+    # The link has ended. A key that couldn't be removed opens nothing without
+    # its grant (drop_channel_key), and it is logged there.
     return {"ok": True, "token": token, "via": "tunnel-control",
-            "cache_removed": True}
+            "cache_removed": True, "key_cleanup": cleanup["key_cleanup"]}
 
 
 

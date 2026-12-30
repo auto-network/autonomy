@@ -315,6 +315,8 @@ def _await_decision(approval_id: str, verb: str) -> dict:
         if not isinstance(execution, dict):
             _fail(f"the {verb} was approved but the dashboard returned no "
                   "execution outcome (dashboard error)")
+        if execution.get("failed_stage") == "local-cleanup":
+            _fail(execution["error"])      # the link has ended, only its entry is left
         if not execution.get("ok"):
             _fail(f"{verb} failed after approval: "
                   f"{execution.get('error', 'unknown error')}")

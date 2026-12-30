@@ -7,11 +7,15 @@ with the user as founder and real invitations in their teammates' hands.
    smooth path.
 2. Before the first invitation, tell the user: "Members can write to each
    other's sessions. Every message says who wrote it, and the session acts on
-   it like on yours. Invite only people you trust with that."
+   it like on yours. Members can also change the organization's workspaces.
+   Where you trust the organization fully, its workspaces decide what a session
+   may do on your computer. Invite only people you trust with that."
 3. After identity, open the dashboard's organization surface and mint
-   invitations. Per-invite choices that matter: role (default member),
-   one-time vs open link, and binding (bearer links always require an
-   approval on redemption — a leaked link at worst produces a request).
+   invitations. They go through the Autonomy Network; if the node isn't
+   connected to it, the dashboard asks for that first. Per-invite choices that
+   matter: role (default member), one-time vs open link, and binding (bearer
+   links always require an approval on redemption — a leaked link at worst
+   produces a request).
 4. Each teammate's invitation is itself an install: the invite link opened
    without a local node offers this same document to THEIR agent. That's
    the loop you're now part of.

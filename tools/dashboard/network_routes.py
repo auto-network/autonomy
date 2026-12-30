@@ -304,7 +304,7 @@ async def get_org_key(request: Request) -> JSONResponse:
     # made every ceremony-created org unable to sign on at all (auto-05tom).
     if not (payload.get("armored_private_key") or payload.get("sealed_root_key")):
         return JSONResponse({"error": (
-            "This organization has no signing key yet."
+            "This computer doesn't have this organization's key. Do this on the computer it was created on."
         )}, status_code=404)
     out = {"label": member.key, "root_pub": payload.get("root_pub")}
     for field in ("armored_private_key", "sealed_root_key",
@@ -3765,6 +3765,10 @@ async def post_serve_cert(request: Request) -> JSONResponse:
     # every other organization's; "personal" only names the supervisor scope
     # the reconcile below is asked for.
     write_org = "personal" if settings_ops._resolve_org_arg(org) is None else org
+    if write_org == "personal":
+        # Before its first use: the person's other computers can end it then.
+        from tools.dashboard import removed_computers
+        await asyncio.to_thread(removed_computers.record_or_log, body["cert"])
     error = await asyncio.to_thread(
         _store_serving_credential, org_uuid, body["private_key"],
         {"cert": body["cert"], "viewer_cert": body["viewer_cert"],
@@ -4600,7 +4604,7 @@ def _remote_access_org(request: Request) -> tuple[str | None, JSONResponse | Non
 async def get_remote_access_name(request: Request) -> JSONResponse:
     """The person's own name on the network (own_name.py). Without ``name``:
     ``{domain, domains, state: not_asked|ready|unknown, suggested, mine}``,
-    ``suggested`` made from ``for``, the person's name; with it whether that one
+    ``suggested`` made from ``for``, the person's name, and ``machine``, this computer's; with it whether that one
     can be had under ``domain`` (the first of them when it isn't said): ``{name, domain, address, state:
     free|yours|taken|refused|not_asked|unknown, reason, mine}``. Always 200.
     ``not_asked``: before the person's yes to the network."""
@@ -4616,6 +4620,34 @@ async def get_remote_access_name(request: Request) -> JSONResponse:
         answer = await asyncio.to_thread(*(
             (own_name.check, asked["name"], asked.get("domain")) if asked.get("name")
             else (own_name.state, asked.get("for"))))
+        if not asked.get("name"):
+            from tools.dashboard import remote_access
+
+            answer = {**answer, "machine": await asyncio.to_thread(remote_access.default_machine_label)}
+    except ServicePublicationError as exc:
+        return _service_publication_error(exc.code, exc.status_code, exc.detail)
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+
+async def post_remote_access_own_domain(request: Request) -> JSONResponse:
+    """``{domain}``: the two DNS records that hand it to the network, and
+    whether they are there (own_domain.py). Asked again by the page until then."""
+    refused = require_global_api_authority(request)
+    if refused is not None:
+        return refused
+    from tools.dashboard import own_domain
+    from tools.dashboard.service_publication import ServicePublicationError
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _service_publication_error("invalid_json")
+    if not isinstance(body, dict) or set(body) != {"domain"}:
+        return _service_publication_error("unknown_fields")
+    try:
+        answer = await asyncio.to_thread(own_domain.look, body["domain"])
+    except ValueError as exc:
+        return _service_publication_error("zone_invalid", 400, str(exc))
     except ServicePublicationError as exc:
         return _service_publication_error(exc.code, exc.status_code, exc.detail)
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})
@@ -4632,13 +4664,14 @@ async def post_remote_access_publish(request: Request) -> JSONResponse:
     except Exception:
         return _service_publication_error("invalid_json")
     if not isinstance(body, dict) or not {"mode"} <= set(body) <= {
-            "mode", "app_label", "label", "origin", "name", "domain"}:
+            "mode", "app_label", "label", "origin", "name", "domain", "own_domain"}:
         return _service_publication_error("unknown_fields")
     if "domain" in body and "name" not in body:
         return _service_publication_error("unknown_fields")
     if "origin" in body and body.get("mode") != "tailscale":
         return _service_publication_error("unknown_fields")
-    if "name" in body and body.get("mode") != "autonomy":
+    if ("name" in body or "own_domain" in body) and body.get("mode") != "autonomy" \
+            or "name" in body and "own_domain" in body:
         return _service_publication_error("unknown_fields")
     from tools.dashboard import remote_access, service_publication
 
@@ -4657,7 +4690,7 @@ async def post_remote_access_publish(request: Request) -> JSONResponse:
         row = await remote_access.publish(
             body.get("mode"), org=org, app_label=body.get("app_label"), label=body.get("label"),
             request_origin=request_origin, origin=body.get("origin"), name=body.get("name"),
-            domain=body.get("domain"))
+            domain=body.get("domain"), own_domain=body.get("own_domain"))
     except service_publication.ServicePublicationError as exc:
         return _service_publication_error(exc.code, exc.status_code, exc.detail)
     except ValueError:
@@ -5014,6 +5047,7 @@ ROUTES = [
     Route("/api/network/registration-choice", post_registration_choice, methods=["POST"]),
     Route("/api/network/remote-access/label/check", get_remote_access_label_check, methods=["GET"]),
     Route("/api/network/remote-access/name", get_remote_access_name, methods=["GET"]),
+    Route("/api/network/remote-access/own-domain", post_remote_access_own_domain, methods=["POST"]),
     Route("/api/network/remote-access/publish", post_remote_access_publish, methods=["POST"]),
     Route("/api/network/remote-access/status", get_remote_access_status, methods=["GET"]),
     Route("/api/network/remote-access/enrollment/open", post_remote_access_enrollment_open, methods=["POST"]),

@@ -280,3 +280,32 @@ def test_probe_unknown_host_closes_uniformly(client, clock, root):
         with client.websocket_connect(f"/v1/hosts/{host}/probe") as probe:
             probe.receive_bytes()
     assert exc.value.code == 4404
+
+
+def test_a_new_line_is_answered_while_the_old_one_takes_no_goodbye(client, clock, root, monkeypatch):
+    """After a cut the old line may be dead: its goodbye must hold up nobody."""
+    import asyncio
+
+    register(client, clock, root, org_uuid=ORG)
+    machine = KeyPair.generate()
+    monkeypatch.setattr(relay_mod, "CLOSE_TIMEOUT_S", 0.2)
+
+    async def never(ws, code, reason=""):
+        if code == CLOSE_REPLACED:
+            await asyncio.sleep(30)
+    with _tunnel_v2(client, clock, root, machine_key=machine):
+        monkeypatch.setattr(relay_mod, "_close_quietly", never)
+        raw, _, _ = _v2_hello(root, machine_key=machine, ts=clock.now)
+        with client.websocket_connect(f"/t/{ORG}") as again:
+            again.send_text(raw)
+            assert again.receive_json()["ok"] is True
+
+
+def test_a_line_that_never_says_hello_is_closed(client, clock, root, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
+    register(client, clock, root, org_uuid=ORG)
+    monkeypatch.setattr(relay_mod, "TUNNEL_HELLO_TIMEOUT_S", 0.05)
+    with client.websocket_connect(f"/t/{ORG}") as silent:
+        with pytest.raises(WebSocketDisconnect):
+            silent.receive_json()

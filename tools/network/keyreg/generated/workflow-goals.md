@@ -96,7 +96,7 @@ Artifact details:
 - **registered_serving_key** — The actor's serving machine key in the registry's per-org serve_machine_keys allow-set. Code: `tools/network/registry/backfill_serving_keys.py`. Enforced only when the set is non-empty (relay.py:973-1000, store.py:1576-1583); the only writer in the tree is this backfill. Whether any live org's set is non-empty is an open question; the goal does not require it.
 - **registry_binding** — The org's registry binding {org_uuid, root key, registry_url}. Code: `tools/graph/schemas/network_identity.py:NETWORK_BINDING_SET_ID`
 - **relay_slot** — A live serving slot of the actor's connector at the org's relay. Code: `tools/dashboard/org_sync_channels.py:relay_slots_provider`
-- **sealed_org_root** — The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row does not replicate, so a joiner never holds it. Code: `tools/dashboard/network_routes.py:post_sealed_org_key`
+- **sealed_org_root** — The org root sealed to the founder's personal-root KEM key; any founder personal-root window unseals it (openSealedArmor). The row is @own_computers_only, so it goes to no other member; a joiner never holds it. Code: `tools/dashboard/network_routes.py:post_sealed_org_key`
 - **serve_cert** — The actor's persona-signed serving certificate and key. Code: `tools/dashboard/network_routes.py:_post_serve_cert_v3`
 
 ## Workflow mutations

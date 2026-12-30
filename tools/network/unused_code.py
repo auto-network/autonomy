@@ -1,9 +1,11 @@
 """Whether this node was started with an install code it could not use.
 
 ``python3 -m tools.network.unused_code`` prints the installers' last words for
-a computer that has a person of its own already: "Add another computer" gives a
-code (``AUTONOMY_FLEET_INVITE``) that only a computer without one can use, and
-machine_boot.mark_joining_from_env() passes over it there. Prints nothing, and
+a computer that has a person already: "Add another computer" gives a code
+(``AUTONOMY_FLEET_INVITE``) that only a computer without one can use, and
+machine_boot.mark_joining_from_env() passes over it there. One that is the same
+person's may have been removed on another computer without knowing it, so what
+to do then is said there each time. Prints nothing, and
 exits 1, where there is nothing to say. Changes nothing.
 """
 from __future__ import annotations
@@ -14,9 +16,8 @@ _PREFIX = "AUTONOMY_FLEET_INVITE="
 
 
 def note(code: str | None) -> str | None:
-    """What to say of *code*, or None: no code, nobody here yet, a computer
-    that is joining, or one of the same person's already (an installation run
-    again)."""
+    """What to say of *code*, or None: no code, nobody here yet, or a computer
+    that is joining."""
     from tools.network import fleet_invite, fleet_tunnel_server, machine_boot
 
     code = (code or "").strip().removeprefix(_PREFIX)
@@ -25,7 +26,10 @@ def note(code: str | None) -> str | None:
         return None
     try:
         if fleet_invite.decode(code).personal_root_pub == here:
-            return None
+            return (
+                "This computer is already set up as one of your computers. The install code was not used.\n"
+                "Only if you removed it on another computer: remove Autonomy here (README, \"Removing it\")\n"
+                "and install it again with the code. Removing it deletes everything in it.")
     except Exception:  # noqa: BLE001 - unreadable: not used either
         pass
     name = _name()

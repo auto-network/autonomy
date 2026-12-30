@@ -3,9 +3,9 @@
 For the user who wants what you are: agents working their repositories,
 with persistent memory and a work ledger.
 
-1. Connect their most active repository as a workspace (dashboard →
-   Workspaces). Sessions get an isolated worktree on a session branch;
-   merges land through the dashboard's fast-forward path. Tell them: each commit
+1. In a workspace with a repository, sessions get an isolated worktree on a
+   session branch; merges land through the dashboard's fast-forward path. Tell
+   them: each commit
    a session makes ends with a line, Autonomy-Provenance, that leads back to the
    session that made it. It holds an id of the organization, the session's name and
    the place in the conversation, not the conversation itself. Others see it only
@@ -20,5 +20,4 @@ with persistent memory and a work ledger.
 
 Tasks can't run by themselves in this version. Start a session for it.
 
-Done when: one real session ran against their repo and they watched it
-live in the browser.
+Done when: one real session ran and they watched it live in the browser.
