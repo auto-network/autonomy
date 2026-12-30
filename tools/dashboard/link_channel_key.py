@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import logging
 
+from tools.dashboard import link_rows
 from tools.graph import settings_ops
 from tools.graph.schemas.network_identity import (
     NETWORK_LINK_CHANNEL_KEY_REVISION,
@@ -90,7 +91,8 @@ def channel_key_for(token: str, org: str | None) -> KeyPair:
     absent (legacy or revoked link) or the vault read fails closed.
     """
     row = settings_ops.read_set_key(
-        NETWORK_LINK_CHANNEL_KEY_SET_ID, token, org=org)
+        NETWORK_LINK_CHANNEL_KEY_SET_ID, token, org=org,
+        **link_rows.mine_first(link_rows.own_persona(org)))
     if row is None:
         raise ChannelKeyUnavailable(
             "this link has no channel key (legacy or revoked) — re-mint it")
@@ -115,6 +117,7 @@ def drop_channel_key(token: str, org: str | None) -> bool:
             NETWORK_LINK_CHANNEL_KEY_SET_ID,
             org=org,
             target_revision=NETWORK_LINK_CHANNEL_KEY_REVISION,
+            **link_rows.mine_first(link_rows.own_persona(org)),
         ).members:
             if m.key == token:
                 settings_ops.remove_setting(m.id, org=org)

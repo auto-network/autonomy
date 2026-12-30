@@ -60,13 +60,13 @@ def org(tmp_path, monkeypatch):
     store.conn.commit()
     store.close()
 
-    def write(who, set_id, key, payload):
+    def write(who, set_id, key, payload, revision=1):
         """*who*'s newest row, as it stands in every member's store once their
         computer has it; the rule for arriving rows is asked about it."""
         this.at += 1
         row = dict(zip(COLUMNS.split(","), _signed_row(
             sim.genesis_id, keys[who], who, payload, this.at, set_id=set_id, key=key)))
-        row.update(schema_revision=2 if set_id == sp.SERVICE_TARGET_SET_ID else 1, publication_state="raw")
+        row.update(schema_revision=2 if set_id == sp.SERVICE_TARGET_SET_ID else revision, publication_state="raw")
         store = db()
         try:
             assert _judge_settings_row(store.conn, row, store_fold(store.conn)) is None

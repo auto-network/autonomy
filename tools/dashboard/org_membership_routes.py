@@ -82,21 +82,15 @@ def _link_grants(slug: str) -> dict:
     minted before that ruling. The label is the human name the operator gave
     the link at publish time (meta.label).
     """
-    from tools.graph import settings_ops
-    from tools.graph.schemas.network_identity import (
-        NETWORK_LINK_GRANT_REVISION,
-        NETWORK_LINK_GRANT_SET_ID,
-    )
+    from tools.dashboard import link_rows
 
     try:
-        members = settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID,
-            org=slug,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members
+        own = link_rows.own_persona(slug)
+        members = link_rows.grants(slug)
     except Exception:
         return {}
     grants = {}
+    mine = set()    # invitations with a link of this member: no other row counts
     for member in members:
         payload = member.payload or {}
         invite_ref = payload.get("invite_ref")
@@ -105,6 +99,10 @@ def _link_grants(slug: str) -> dict:
             # A bearer retained before auto-xvqxz landed in a second row
             # for the same link; the row carrying the bearer is the one to
             # show.
+            if link_rows.is_mine(member, own):
+                mine.add(str(invite_ref))
+            elif str(invite_ref) in mine:
+                continue
             held = grants.get(str(invite_ref))
             if held is not None and held["bearer"] and not payload.get("bearer"):
                 continue

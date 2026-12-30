@@ -131,15 +131,10 @@ def mission_tokens(mission_id: str, *, org: str | None = None) -> list[str]:
     grant cache ``check_grant`` gates on, and re-validates each row
     through it so a revoked or expired grant is never published to.
     """
-    from tools.dashboard import link_serving
-    from tools.graph import settings_ops
+    from tools.dashboard import link_rows, link_serving
 
     try:
-        members = settings_ops.read_owned_set(
-            link_serving.NETWORK_LINK_GRANT_SET_ID,
-            org=org,
-            target_revision=link_serving.NETWORK_LINK_GRANT_REVISION,
-        ).members
+        members = link_rows.grants(org)
     except Exception:
         return []  # unreadable cache -> publish nothing (fail closed)
     tokens = []

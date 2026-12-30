@@ -2294,18 +2294,11 @@ def check_live_worker(report: dict, api_base: str, api_token: str | None) -> Non
 def _probe_candidates(scope: str, now: float) -> list[dict]:
     """Live grants in *scope*'s cache that carry a channel key: what an
     end-to-end probe can be pointed at."""
-    from tools.dashboard import link_serving
-    from tools.graph import settings_ops
-    from tools.graph.schemas.network_identity import (
-        NETWORK_LINK_GRANT_REVISION, NETWORK_LINK_GRANT_SET_ID,
-    )
+    from tools.dashboard import link_rows, link_serving
 
     out = []
     try:
-        members = settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID, org=scope,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members
+        members = link_rows.grants(scope)
     except Exception:
         return out
     from tools.dashboard.link_approvals import is_published_grant

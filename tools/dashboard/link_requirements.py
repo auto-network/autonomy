@@ -64,9 +64,10 @@ def note_addresses(conn: sqlite3.Connection, source_id: str) -> list[bytes]:
     return addresses
 
 
-def settings_addresses(conn: sqlite3.Connection, set_id: str, key: str) -> list[bytes]:
-    """The catalog addresses of every settings row at (*set_id*, *key*),
-    for the link's own grant row."""
+def settings_addresses(conn: sqlite3.Connection, set_id: str, key: str, own_persona: str) -> list[bytes]:
+    """The catalog addresses of *own_persona*'s settings rows at (*set_id*,
+    *key*), for the link's own grant row. Another member's row under the same
+    key decides nothing about the link (link_rows)."""
     policy = TABLE_POLICIES["settings"]
     cur = conn.execute(
         "SELECT * FROM settings WHERE set_id=? AND key=?", (set_id, key)
@@ -75,9 +76,10 @@ def settings_addresses(conn: sqlite3.Connection, set_id: str, key: str) -> list[
     # tuples, and dict(tuple) failed every note-link publish in an org with a
     # persona ("dictionary update sequence element #0 has length 36").
     columns = [d[0] for d in cur.description]
+    rows = [dict(zip(columns, row)) for row in cur]
     return [
-        encode_value(["settings", list(_logical_address(policy, dict(zip(columns, row))))])
-        for row in cur
+        encode_value(["settings", list(_logical_address(policy, row))])
+        for row in rows if row.get("terminal_persona") in (None, own_persona)
     ]
 
 
@@ -117,9 +119,10 @@ def link_requirements(
     """R for a note link: its rows, its grant row and, when *key_set_id* is
     given, its channel key row under the same key, folded to personas. Built
     after those rows commit and sent in the one create-link (O-C)."""
-    addresses = note_addresses(conn, source_id) + settings_addresses(conn, grant_set_id, grant_key)
+    addresses = note_addresses(conn, source_id) + settings_addresses(
+        conn, grant_set_id, grant_key, own_persona)
     if key_set_id is not None:
-        addresses += settings_addresses(conn, key_set_id, grant_key)
+        addresses += settings_addresses(conn, key_set_id, grant_key, own_persona)
     return personas_of_origins(
         conn, row_origins(conn, addresses),
         own_machines=own_machines, own_persona=own_persona,

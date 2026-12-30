@@ -67,10 +67,10 @@ import time
 import uuid as uuid_mod
 from pathlib import Path
 
+from tools.dashboard import link_rows
+from tools.dashboard.link_channel_key import MACHINE_LOCAL_TARGET_TYPES
 from tools.graph import settings_ops
 from tools.graph.schemas.network_identity import (
-    NETWORK_LINK_GRANT_REVISION,
-    NETWORK_LINK_GRANT_SET_ID,
     NETWORK_TOKEN_HEX_LEN,
     TARGET_TYPES,
 )
@@ -211,34 +211,32 @@ def check_grant(token: str, *, org: str | None = None, now: float | None = None,
         not isinstance(grant_id, str) or not _TOKEN_RE.match(grant_id)
     ):
         return None
-    key = grant_id or token
     try:
         # Owning-scope read (P2): the serving gate must consult only THIS
         # org's own grant cache. A peer-published grant row must never be
         # servable through check_grant — token->bytes authorization cannot
         # compose across orgs. (Recovered from the retired write-guard
         # commit, which had bundled this read-scope fix with its write wrap.)
-        members = settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID,
-            org=org,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members
+        # Of these, this member's own row comes before another member's
+        # (link_rows). By the row key the registry handed over; or, when the
+        # caller holds only the token (a publish probe, a Fleet invitation
+        # registration, any local caller), by the token the publisher wrote
+        # into the grant right after the registry minted it. One resolution
+        # for every caller (operator's order 2026-09-20: this defect is fixed
+        # once).
+        member = link_rows.grant(org, token, grant_id)
+        # Designs, slides and missions are read from this computer's own
+        # stores, whatever the link's organization: only its own member
+        # shares them.
+        if member is not None and isinstance(member.payload, dict) \
+                and member.payload.get("target_type") in MACHINE_LOCAL_TARGET_TYPES \
+                and not link_rows.is_mine(member, link_rows.own_persona(org)):
+            return None
     except Exception:
         return None  # unreadable cache → no grant → no bytes (fail closed)
-    for member in members:
-        # By the row key the registry handed over; or, when the caller holds
-        # only the token (a publish probe, a Fleet invitation registration,
-        # any local caller), by the token the publisher wrote into the grant
-        # right after the registry minted it. One resolution for every caller
-        # (operator's order 2026-09-20: this defect is fixed once, here).
-        if member.key == key or (
-            grant_id is None
-            and isinstance(member.payload, dict)
-            and member.payload.get("token") == token
-        ):
-            return _grant_valid(member.payload, token,
-                                time.time() if now is None else now)
-    return None
+    if member is None:
+        return None
+    return _grant_valid(member.payload, token, time.time() if now is None else now)
 
 
 # ── target resolvers (§6.1) ───────────────────────────────────

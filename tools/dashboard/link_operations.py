@@ -37,6 +37,7 @@ import time
 from typing import Any
 
 from tools.dashboard import link_approvals as links
+from tools.dashboard import link_rows
 from tools.graph import settings_ops
 from tools.graph.schemas.link_operation import LINK_OPERATION_REVISION, LINK_OPERATION_SET_ID
 
@@ -411,17 +412,11 @@ def _resolve_interrupted(entry: dict) -> dict:
 
 
 def _grant_row(grant_id: str, org: str | None) -> dict | None:
-    from tools.graph.schemas.network_identity import (
-        NETWORK_LINK_GRANT_REVISION, NETWORK_LINK_GRANT_SET_ID,
-    )
     try:
-        for m in settings_ops.read_owned_set(NETWORK_LINK_GRANT_SET_ID, org=org,
-                                             target_revision=NETWORK_LINK_GRANT_REVISION).members:
-            if m.key == grant_id and isinstance(m.payload, dict):
-                return m.payload
+        row = link_rows.grant(org, grant_id, grant_id)
     except Exception:
         return None
-    return None
+    return row.payload if row is not None and isinstance(row.payload, dict) else None
 
 
 async def execute(key: str, entry: dict, decision: dict, persona_pub: str,
