@@ -112,14 +112,26 @@ def claim_existing() -> list[str]:
     return claimed
 
 
+#: What a computer says that keeps no tracker for the organization, and what
+#: another member hears of one that does.
+NO_TRACKER = "no bead tracker for this organization"
+
+
 async def forward_if_elsewhere(request):
     """For a bead route: the response of running *request* on the machine
     holding the caller organization's tracker, or None to run it here. A
-    request that already arrived from another machine is never sent on."""
-    from tools.dashboard import api_auth, remote_api
+    request that already arrived from another machine is never sent on. A
+    session that runs here for another member finds no tracker."""
+    from starlette.responses import JSONResponse
+
+    from tools.dashboard import api_auth, remote_api, session_visibility
 
     if (getattr(request, "scope", None) or {}).get(remote_api.SCOPE_KEY) is not None:
         return None
+    principal = api_auth.principal_from_request(request)
+    if principal.org_bound and await asyncio.to_thread(
+            session_visibility.caller_person, principal) is not session_visibility.OPERATOR:
+        return JSONResponse({"error": NO_TRACKER}, status_code=404)
     org = api_auth.organization_scope_from_request(request) or _default_org()
     pub = await asyncio.to_thread(elsewhere, org)
     if pub is None:

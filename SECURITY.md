@@ -1,20 +1,22 @@
-# Reporting a weakness
+# Security vulnerabilities
 
-If you find a way to get at somebody's data, their keys or their computer
-through Autonomy, please tell us before you tell the public.
+Please report security vulnerabilities privately through GitHub, using "Report
+a vulnerability" on the Security page of [our
+repository](https://github.com/auto-network/autonomy/security). Do not open a
+public issue, because it would expose other users before a fix is available.
 
-On GitHub, open the **Security** tab of this repository and choose **Report a
-vulnerability**. Only the maintainers see it.
+Describe the problem, the steps to reproduce it, and what an attacker could do
+with it. Test only with your own installation and your own data.
 
-Say what you did, what happened, and which version you run. This shows it:
+Say which version you run. This shows it:
 
 ```bash
 docker exec -u autonomy autonomy-dashboard-1 git -C /app log -1 --format='%h %cs'
 ```
 
-Please don't try it on machines that aren't yours.
-
-There is no team on duty and no reward.
+We strive to respond immediately to every genuine report, and we respect the work
+that goes into it. We cannot offer a bounty at this time. We will thank you
+publicly for your contribution, if you agree.
 
 **Which versions get repairs:** only the newest release, and the code on `master`.
 

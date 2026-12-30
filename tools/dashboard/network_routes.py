@@ -2219,6 +2219,7 @@ async def post_ledger_invite_bearer(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "token must be 64 lowercase hex"},
                             status_code=400)
 
+    from tools.dashboard import link_rows
     from tools.graph import settings_ops
     from tools.graph.schemas.network_identity import (
         NETWORK_LINK_GRANT_REVISION,
@@ -2264,10 +2265,7 @@ async def post_ledger_invite_bearer(request: Request) -> JSONResponse:
         return outcome
 
     try:
-        members = settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID, org=requested_org,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members
+        members = link_rows.grants(requested_org)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": f"could not read the grant cache: {exc}"},
                             status_code=400)
@@ -4236,13 +4234,9 @@ async def get_published_links(request: Request) -> JSONResponse:
         return refused
 
     from datetime import datetime, timezone
-    from tools.dashboard import link_approvals, service_publication, service_auth
+    from tools.dashboard import link_approvals, link_rows, service_publication, service_auth
     from tools.dashboard.link_channel_key import fragment_url
     from tools.dashboard.dao import dashboard_db
-    from tools.graph.schemas.network_identity import (
-        NETWORK_LINK_GRANT_REVISION,
-        NETWORK_LINK_GRANT_SET_ID,
-    )
 
     targets = {
         row["reservation_id"]: row
@@ -4285,11 +4279,7 @@ async def get_published_links(request: Request) -> JSONResponse:
 
     shares = []
     now = datetime.now(timezone.utc)
-    for member in settings_ops.read_owned_set(
-        NETWORK_LINK_GRANT_SET_ID,
-        org=org,
-        target_revision=NETWORK_LINK_GRANT_REVISION,
-    ).members:
+    for member in link_rows.grants(org):
         payload = member.payload
         if not isinstance(payload, dict) or payload.get("target_type") in {
             "org:join", "fleet:join", "file",

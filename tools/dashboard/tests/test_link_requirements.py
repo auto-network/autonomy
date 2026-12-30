@@ -136,10 +136,10 @@ def test_settings_addresses_accept_plain_tuple_rows(tmp_path: Path) -> None:
          "grant-1", "{}", "raw"),
     )
     db.conn.commit()
-    expected = settings_addresses(db.conn, "autonomy.network.link-grant", "grant-1")
+    expected = settings_addresses(db.conn, "autonomy.network.link-grant", "grant-1", "ab" * 32)
     plain = sqlite3.connect(str(tmp_path / "org.db"))  # default row factory: tuples
     try:
-        assert settings_addresses(plain, "autonomy.network.link-grant", "grant-1") == expected
+        assert settings_addresses(plain, "autonomy.network.link-grant", "grant-1", "ab" * 32) == expected
     finally:
         plain.close()
     assert len(expected) == 1

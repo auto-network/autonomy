@@ -15,8 +15,9 @@ with persistent memory and a work ledger.
    already has. Their quota pays for sessions; say so.
 3. Launch a first session from the dashboard and let the user watch it in
    the session viewer — the handover moment the primer aims at.
-4. Show the ledger: work tracked as beads, sessions linked to what they
-   did, the graph accumulating what was learned.
+4. Show what adds up: sessions linked to what they did, and the graph with
+   what was learned. Tasks (beads) need the tracker, which is off at first
+   (INSTALL.md, section 10).
 
 Tasks can't run by themselves in this version. Start a session for it.
 

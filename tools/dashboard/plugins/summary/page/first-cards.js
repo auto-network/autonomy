@@ -13,10 +13,8 @@
 (function (W) {
   'use strict';
   // A card is a sentence with blanks: ['words', ['example'], 'words', ...]. kind: what Auto's instructions call the result.
-  // note: the picture shows a place or people, and is no photo of them.
-  var MADE = 'AI-generated image';
   var CARDS = [
-    { id: 'trip', kind: 'app', hue: 35, note: MADE, says: ['Plan a trip to ', ['Lisbon']] },
+    { id: 'trip', kind: 'app', hue: 35, says: ['Plan a trip to ', ['Lisbon']] },
     { id: 'food', kind: 'app', hue: 55, says: ['Discover a new ', ['ramen'], ' place in ', ['Kyoto']] },
     { id: 'party', kind: 'site', hue: 275, says: ['Invite people to ', ['a birthday party']] },
     { id: 'group', kind: 'site', hue: 240, says: ['Plan group travel to ', ['Chicago']] },
@@ -24,7 +22,7 @@
     { id: 'shop', kind: 'app', hue: 38, says: ['Find the best ', ['headphones'], ' for my ', ['commute']] },
     // Not offered yet: there are no live flight data, and no app for photos.
     { id: 'flight', kind: 'app', hue: 300, says: ['Track my flight ', ['AN 204']], later: true },
-    { id: 'photos', kind: 'site', hue: 70, note: MADE, says: ['Share photos with ', ['my family']], later: true },
+    { id: 'photos', kind: 'site', hue: 70, says: ['Share photos with ', ['my family']], later: true },
   ];
   var MAX = 60, PICTURES = '/static/plugins/summary/page/pictures/';
   var CSS = '.fc_head,.fc_grid{color:oklch(.955 .013 80);font:400 17px/1.45 "FP Text",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}.fc_head *,.fc_grid *{box-sizing:border-box}.fc_head p,.fc_grid h3,.fc_grid p{margin:0}'
@@ -33,13 +31,12 @@
     + '.fc_wait{display:flex;align-items:center;gap:10px;color:oklch(.8 .012 80)}.fc_wait[hidden],.fc_wait [hidden]{display:none}.fc_wait i{flex:none;width:16px;height:16px;border-radius:50%;border:2px solid oklch(1 0 0/.2);border-top-color:oklch(.8 .1 285);animation:fc_t 1s linear infinite}@keyframes fc_t{to{transform:rotate(1turn)}}'
     + '.fc_wait button{min-height:44px;padding:0 16px;border-radius:14px;background:oklch(1 0 0/.12);font-weight:600}'
     + '.way_+.fc_grid{margin-top:30px!important}.board_ .low>.ex{margin-bottom:16px}.card .in>.fc_grid,.card>.fc_grid{margin-top:16px}.fc_tiles{display:grid;grid-template-columns:1fr 1fr;gap:9px}.fc_card{--h:250;position:relative;display:flex;flex-direction:column;justify-content:flex-end;min-height:136px;border-radius:17px;overflow:hidden;background:oklch(.33 .05 var(--h));color:#fff;cursor:text}.fc_card:focus-within{box-shadow:0 0 0 2px #a9c0ff}'
-    + '.fc_card[hidden]{display:none}.fc_card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.fc_card:after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(rgba(8,10,24,.08),rgba(8,10,24,.38) 40%,rgba(8,10,24,.9))}.fc_card>:is(p,small,button){z-index:1}'
-    + '.fc_card small{position:absolute;left:8px;top:8px;padding:2px 8px;border-radius:8px;background:rgba(10,10,20,.62);font-size:11.5px;line-height:1.4;white-space:nowrap}'
+    + '.fc_card[hidden]{display:none}.fc_card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.fc_card:after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(rgba(8,10,24,.08),rgba(8,10,24,.38) 40%,rgba(8,10,24,.9))}.fc_card>:is(p,button){z-index:1}'
     + '.fc_card p.fc_says{position:relative;padding:9px 11px 11px;font:400 18px/1.32 "FP News",Georgia,serif;letter-spacing:-.012em;text-wrap:pretty}'
     + '.fc_card input{width:3em;max-width:100%;padding:0 1px;border-radius:0;background:none;border-bottom:1.5px solid rgba(255,255,255,.7);font:inherit;letter-spacing:inherit;color:#fff;caret-color:#fff;outline:0;vertical-align:baseline}.fc_card input::placeholder{color:rgba(255,255,255,.76);opacity:1}.fc_card input:focus{border-color:#fff}'
-    + '.fc_card button{position:absolute;right:6px;top:6px;width:44px;height:44px;padding:0;border-radius:50%;display:grid;place-items:center;background:#fff;color:#14182c;opacity:0;transform:scale(.6);pointer-events:none;transition:opacity .2s,transform .2s}.fc_card.full_ button{opacity:1;transform:none;pointer-events:auto}.fc_card.full_ small{max-width:calc(100% - 62px);overflow:hidden;text-overflow:ellipsis}.fc_card.goes_ button{opacity:.55}.fc_card button svg{width:20px;height:20px}'
+    + '.fc_card button{position:absolute;right:6px;top:6px;width:44px;height:44px;padding:0;border-radius:50%;display:grid;place-items:center;background:#fff;color:#14182c;opacity:0;transform:scale(.6);pointer-events:none;transition:opacity .2s,transform .2s}.fc_card.full_ button{opacity:1;transform:none;pointer-events:auto}.fc_card.goes_ button{opacity:.55}.fc_card button svg{width:20px;height:20px}'
     + '.fc_card p.fc_no{position:relative;padding:0 11px 11px;color:oklch(.9 .07 40);font-size:14.5px;line-height:1.35}'
-    + '@media(max-width:359px){.fc_card small{font-size:10px;left:6px}.fc_card p.fc_says{font-size:16.5px}}'
+    + '@media(max-width:359px){.fc_card p.fc_says{font-size:16.5px}}'
     + '@media(max-height:640px) and (max-width:899px){.fc_hello{display:block}.fc_me{float:right;width:64px;height:64px;margin:0 0 4px 8px!important}.fc_head .fc_work{margin-top:8px;font-size:18px}.fc_wait{margin-top:8px}}'
     + '@media(min-width:900px){.fc_tiles{gap:12px}.fc_card{min-height:clamp(120px,16.4vh,170px);border-radius:20px}.fc_card p.fc_says{padding:12px 15px 14px;font-size:clamp(19px,2.9vh,23px)}.fc_head .fc_work{font-size:22px}}'
     + '@media(prefers-reduced-motion:reduce){.fc_card button{transition:none}.fc_wait i{animation-duration:4s}}';
@@ -105,7 +102,7 @@
       img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
       img.addEventListener('error', function () { img.remove(); });      // its color stays
       img.src = (o.pictures || PICTURES) + card.id + '.jpg';
-      a.append(img); if (card.note) a.appendChild(el('small', null, card.note));
+      a.append(img);
       function full() { var all = mine.every(function (i) { return clean(i.value); }); a.classList.toggle('full_', all); go.tabIndex = all ? 0 : -1; }
       card.says.forEach(function (p) {
         if (typeof p === 'string') { h.append(p); return; }

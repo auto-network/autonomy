@@ -43,23 +43,14 @@ def active_grants(org: str | None, target_types: Iterable[str] = SHARE_TARGET_TY
     """Every unexpired grant of the given types the org holds, newest first.
     An unreadable grant set reads as none, or raises when ``strict``."""
     wanted = set(target_types)
-    from tools.dashboard import link_approvals
+    from tools.dashboard import link_approvals, link_rows
     from tools.dashboard.link_channel_key import fragment_url
-    from tools.graph import settings_ops
-    from tools.graph.schemas.network_identity import (
-        NETWORK_LINK_GRANT_REVISION,
-        NETWORK_LINK_GRANT_SET_ID,
-    )
 
     if not org:
         return []
     now = now or datetime.now(timezone.utc)
     try:
-        members = settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID,
-            org=org,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members
+        members = link_rows.grants(org)
     except Exception:
         if strict:
             raise

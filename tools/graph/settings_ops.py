@@ -5949,6 +5949,7 @@ def read_set_key(
     *,
     org: "str | None | _CallerOrgSentinel",
     peers: list[str] | None = None,
+    mine: "Callable[[str | None], bool] | None" = None,
 ) -> dict | None:
     """The one member of ``set_id`` under ``key``, as ``read_set`` sees it.
 
@@ -5979,7 +5980,7 @@ def read_set_key(
     # same precedence, cross-org visibility, exclude rules, defaults, and
     # vault refusal — while returning at most one member. See
     # graph://7d588dfa-429 §4.
-    members = read_set(set_id, org=org, peers=peers, key_equals=key)
+    members = read_set(set_id, org=org, peers=peers, key_equals=key, mine=mine)
     for m in members.members:
         if m.key == key:
             # m.id is the chosen base id; fetch the row in its origin DB.
@@ -7693,6 +7694,7 @@ def read_owned_set(
     prefix: str | None = None,
     model: type[Any] | None = None,
     where_payload: "Mapping[str, str | Sequence[str]] | None" = None,
+    mine: "Callable[[str | None], bool] | None" = None,
 ) -> SetMembers[Any]:
     """Resolve *set_id* from its owning database only.
 
@@ -7706,7 +7708,7 @@ def read_owned_set(
 
     ``where_payload`` (see :func:`read_set`) is forwarded here because this is
     the only sanctioned entry point for the owned-read payload predicate; the
-    federated ``read_set`` path refuses it.
+    federated ``read_set`` path refuses it. ``mine`` is :func:`read_set`'s.
     """
     return read_set(
         set_id,
@@ -7717,6 +7719,7 @@ def read_owned_set(
         prefix=prefix,
         model=model,
         where_payload=where_payload,
+        mine=mine,
     )
 
 

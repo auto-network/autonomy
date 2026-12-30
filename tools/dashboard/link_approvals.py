@@ -53,6 +53,7 @@ from urllib.parse import urlsplit
 
 
 from tools.dashboard.link_requirements import LinkRequirementError
+from tools.dashboard import link_rows
 from tools.graph import settings_ops
 # Importing registers the autonomy.network.* Setting schemas (they
 # self-register on import), so grant-cache writes validate.
@@ -510,26 +511,16 @@ def _link_recipient(req: dict) -> tuple[dict | None, str | None]:
 
 def _cached_grant(token: str, org: str | None) -> dict | None:
     try:
-        for m in settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID,
-            org=org,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members:
-            if isinstance(m.payload, dict) and (
-                m.key == token or m.payload.get("token") == token
-            ):
-                return m.payload
+        row = link_rows.grant(org, token)
     except Exception:
-        pass
-    return None
+        return None
+    return row.payload if row is not None and isinstance(row.payload, dict) else None
 
 
 def published_token(target_type: str, target_uuid: str, org: str | None) -> str | None:
     """The token of the link published for this target, while it stands: a
     revoked link's row is gone."""
-    for m in settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID, org=org,
-            target_revision=NETWORK_LINK_GRANT_REVISION).members:
+    for m in link_rows.grants(org):
         if is_published_grant(m.payload) and m.payload.get("target_type") == target_type \
                 and m.payload.get("target_uuid") == target_uuid:
             return m.payload["token"]
@@ -1442,22 +1433,28 @@ def is_published_grant(payload) -> bool:
 
 
 def _drop_cached_grant(token: str, org: str | None) -> dict:
-    """Close the serving gate first, then clean up the now-powerless seed."""
+    """Close the serving gate first, then clean up the now-powerless seed.
+
+    This member's rows for the link decide whether it is closed. Another
+    member's goes too where it can be removed (link_rows)."""
     from tools.dashboard.link_channel_key import drop_channel_key
     grant_cleanup = False
-    row_key = token  # a grant minted before O-C is keyed by its token
+    row_keys = []  # of this member's rows, or of the first where they hold none
     try:
-        for m in settings_ops.read_owned_set(
-            NETWORK_LINK_GRANT_SET_ID,
-            org=org,
-            target_revision=NETWORK_LINK_GRANT_REVISION,
-        ).members:
-            if m.key == token or (
-                isinstance(m.payload, dict) and m.payload.get("token") == token
-            ):
-                row_key = m.key
+        own, seen = link_rows.own_persona(org), set()
+        # Read anew each time: a removed row uncovers another member's.
+        while (m := next((row for row in link_rows.naming(org, token, row_keys)
+                          if row.id not in seen), None)) is not None:
+            seen.add(m.id)
+            mine = own is None or link_rows.is_mine(m, own)
+            if (mine or not row_keys) and m.key not in row_keys:
+                row_keys.append(m.key)
+            try:
                 settings_ops.remove_setting(m.id, org=org)
-                break
+            except Exception:
+                if mine:
+                    raise
+                logger.warning("another member's row for an ended link stays: %s", m.id, exc_info=True)
         # A successful owning-set read plus a successful remove (or absence)
         # establishes closure. Do not use _cached_grant here: that serving
         # helper deliberately collapses read errors to None.
@@ -1466,16 +1463,19 @@ def _drop_cached_grant(token: str, org: str | None) -> dict:
         grant_cleanup = False
     # The seed is cleanup only after the serving gate is proven closed. If the
     # grant removal failed, leave it intact for a repair retry.
-    key_cleanup = False
-    if grant_cleanup:
-        key_cleanup = bool(drop_channel_key(row_key, org))
-    if grant_cleanup and not key_cleanup:
+    def _key_gone(row_key: str) -> bool:
+        if drop_channel_key(row_key, org):
+            return True
         try:
             from tools.graph.schemas.network_identity import (
                 NETWORK_LINK_CHANNEL_KEY_SET_ID,
             )
-            key_cleanup = settings_ops.read_set_key(
-                NETWORK_LINK_CHANNEL_KEY_SET_ID, row_key, org=org) is None
+            return settings_ops.read_set_key(
+                NETWORK_LINK_CHANNEL_KEY_SET_ID, row_key, org=org,
+                **link_rows.mine_first(link_rows.own_persona(org))) is None
         except Exception:
-            key_cleanup = False
+            return False
+
+    # A grant minted before O-C is keyed by its token.
+    key_cleanup = grant_cleanup and all([_key_gone(key) for key in row_keys or [token]])
     return {"grant_cleanup": grant_cleanup, "key_cleanup": key_cleanup}
