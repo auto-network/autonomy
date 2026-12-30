@@ -14,7 +14,8 @@ keep their own licences. Whoever passes Autonomy on keeps their notices.
 | OpenPGP.js | `tools/dashboard/static/vendor/` | LGPL-3.0; its source: <https://github.com/openpgpjs/openpgpjs/tree/v6.3.1> |
 | Newsreader, Hanken Grotesk, Bricolage Grotesque (typefaces) | `tools/dashboard/plugins/summary/page/fonts/` | SIL Open Font License 1.1 |
 | Kernel configuration of Firecracker's tests, and one made from it | `tools/fleet/firecracker/kernel/*.config` | Firecracker: Apache-2.0 |
-| Pictures of the task cards | `tools/dashboard/plugins/summary/page/pictures/` | Made with FLUX, a model by Black Forest Labs. Not under the MIT License: they may be passed on with Autonomy, but not used to train AI models, and the data about their origin stays in the files |
+| Pictures of the task cards, all but `trip.jpg` | `tools/dashboard/plugins/summary/page/pictures/` | Made with FLUX, a model by Black Forest Labs. Not under the MIT License: they may be passed on with Autonomy, but not used to train AI models, and the data about their origin stays in the files |
+| Photo of Lisbon on a task card | `tools/dashboard/plugins/summary/page/pictures/trip.jpg` | A photo by Jan Helebrant, cropped, its colors changed to evening light. CC0 1.0, public domain: https://commons.wikimedia.org/wiki/File:2019-05-16_12-57-16_PT_Lisbon_JHe_K70_(54146753871).jpg |
 | Marks of Claude, OpenAI and Grok | `tools/dashboard/static/img/providers/` | Their owners' marks, shown to name the assistant in use |
 | Marks of organizations | `tools/dashboard/static/orgs/` | Their owners' marks, shown to name the organization |
 

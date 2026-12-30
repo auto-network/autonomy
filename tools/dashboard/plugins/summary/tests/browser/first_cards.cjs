@@ -61,7 +61,7 @@ require('./closed_world.cjs').play('first cards', async w => {
   await fresh(); board = null; await open(); await t.wait(500); out['somebody who has worked here never sees them'] = !await t.js(`!!document.querySelector('.fc_head,.fc_grid')`) && !/Onboarding/.test(await all());
   await fresh(); await open(); await size(390, 844); await t.wait(700); await t.js(`(()=>{const at=window.setTimeout;const m=window.AutoMoves;window.moves=[];const p=m.play;m.play=(s,k)=>{moves.push(k);return p(s,k)};document.querySelector('.fc_me').click()})()`); out['before Auto is there a tap on its figure only moves it'] = await t.js(`moves.join()==='finished'&&!!document.querySelector('.fc_me')`);
   out['every card has its picture'] = cards.cards.every(c => fs.existsSync(path.resolve(__dirname, '../../page/pictures/' + c.id + '.jpg')));
-  out['every picture still says where it comes from'] = cards.cards.every(c => fs.readFileSync(path.resolve(__dirname, '../../page/pictures/' + c.id + '.jpg')).includes('c2pa'));
-  out['an invented view of a real place says so'] = cards.cards.find(c => c.id === 'trip').note === 'AI-generated image';
+  out['every generated picture still says where it comes from; Lisbon is a photo'] = cards.cards.every(c => c.id === 'trip' || fs.readFileSync(path.resolve(__dirname, '../../page/pictures/' + c.id + '.jpg')).includes('c2pa'));
+  out['a real photo carries no words'] = !cards.cards.find(c => c.id === 'trip').note;
   out['no errors'] = !(await t.js('(window.bad||[]).length'));
 });

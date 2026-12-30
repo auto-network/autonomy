@@ -16,7 +16,7 @@
   // note: the picture shows a place or people, and is no photo of them.
   var MADE = 'AI-generated image';
   var CARDS = [
-    { id: 'trip', kind: 'app', hue: 35, note: MADE, says: ['Plan a trip to ', ['Lisbon']] },
+    { id: 'trip', kind: 'app', hue: 35, says: ['Plan a trip to ', ['Lisbon']] },
     { id: 'food', kind: 'app', hue: 55, says: ['Discover a new ', ['ramen'], ' place in ', ['Kyoto']] },
     { id: 'party', kind: 'site', hue: 275, says: ['Invite people to ', ['a birthday party']] },
     { id: 'group', kind: 'site', hue: 240, says: ['Plan group travel to ', ['Chicago']] },
