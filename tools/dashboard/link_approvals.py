@@ -1438,8 +1438,8 @@ def _drop_cached_grant(token: str, org: str | None) -> dict:
     grant_cleanup = False
     row_key = token  # a grant minted before O-C is keyed by its token
     try:
-        removed = []  # this member's row first, then any other for this link
-        while (m := link_rows.grant(org, token)) is not None:
+        removed = []  # this member's row first, then any other by its token or its key
+        while (m := link_rows.grant(org, token) or link_rows.grant(org, row_key, row_key)) is not None:
             if m.id in removed:
                 raise RuntimeError("the grant row is still there after its removal")
             if not removed:

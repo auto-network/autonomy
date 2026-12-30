@@ -142,7 +142,7 @@ def test_an_unsigned_row_is_this_members(org, link):  # noqa: F811
 def test_an_ended_link_opens_nothing(org, link, monkeypatch):  # noqa: F811
     link(org.ann)
     for key in (ID, OTHER_ID):
-        link(org.bob, key=key, target=OTHER_NOTE)
+        link(org.bob, key=key, target=OTHER_NOTE, token=OTHER_TOKEN if key == ID else TOKEN)
     dropped = []
     monkeypatch.setattr(link_channel_key, "drop_channel_key", lambda key, org: dropped.append(key) or True)
     assert link_approvals._drop_cached_grant(TOKEN, ORG) == {"grant_cleanup": True, "key_cleanup": True}
@@ -210,6 +210,8 @@ def test_a_design_is_opened_by_its_own_members_links_only(org, link, kind, of): 
     assert _ask(TOKEN, op="fetch") == "ok"
     link(org.bob, target=_design("beta" if of != "beta" else ORG), kind=kind)
     assert _opens() == design
+    org.gone(org.ann)                       # nor when the member's own row is gone
+    assert _opens() is None and _ask(TOKEN, op="fetch") == "unavailable"
 
 
 def test_a_mission_is_opened_read_and_written_by_its_own_members_links_only(org, link, monkeypatch):  # noqa: F811
