@@ -31,7 +31,7 @@ NOTE, OTHER_NOTE, INVITE = str(uuid.uuid4()), str(uuid.uuid4()), "e5" * 32
 
 def _grant(who, target=NOTE, kind="note", grant_id=ID, token=TOKEN, **more):
     return {"grant_id": grant_id, "target_uuid": target, "target_type": kind, "meta": {}, "token": token,
-            "subject": {"kind": "persona", "id": who}, "issued_at": "2026-12-30T10:00:00Z",
+            "subject": {"kind": "operator", "id": who}, "issued_at": "2026-12-30T10:00:00Z",
             "url": f"https://auto.network/l/{token}", "channel_pub": "ab" * 32, **more}
 
 
@@ -148,6 +148,52 @@ def test_an_ended_link_opens_nothing(org, link, monkeypatch):  # noqa: F811
     assert link_approvals._drop_cached_grant(TOKEN, ORG) == {"grant_cleanup": True, "key_cleanup": True}
     assert dropped == [ID] and _opens() is None and link_approvals._cached_grant(TOKEN, ORG) is None
     assert link_rows.grants(ORG) == []
+
+
+def _write(sql, *values):
+    db = settings_ops._open(ORG)
+    try:
+        db.conn.execute(sql, values)
+        db.conn.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("state", ["curated", "published", "canonical"])
+def test_a_row_of_another_member_that_cannot_be_removed_keeps_no_link_from_ending(org, link, monkeypatch, state):  # noqa: F811
+    link(org.ann)
+    for key in (ID, OTHER_ID):
+        link(org.bob, key=key, target=OTHER_NOTE)
+    _write("UPDATE settings SET publication_state=? WHERE set_id=? AND terminal_persona=?", state, GRANTS, org.bob)
+    assert _opens() == NOTE
+    dropped = []
+    monkeypatch.setattr(link_channel_key, "drop_channel_key", lambda key, org: dropped.append(key) or True)
+    assert link_approvals._drop_cached_grant(TOKEN, ORG) == {"grant_cleanup": True, "key_cleanup": True}
+    assert dropped == [ID] and org.ann not in {m.terminal_persona for m in link_rows.grants(ORG)}
+
+
+def test_a_row_of_ones_own_that_cannot_be_removed_is_told(org, link):  # noqa: F811
+    link(org.ann)
+    _write("UPDATE settings SET publication_state='published' WHERE set_id=?", GRANTS)
+    assert link_approvals._drop_cached_grant(TOKEN, ORG) == {"grant_cleanup": False, "key_cleanup": False}
+
+
+def test_the_key_of_each_of_ones_own_rows_goes(org, link, monkeypatch):  # noqa: F811
+    link(org.ann)
+    link(org.ann, key=TOKEN, bearer="ef" * 32)      # an invitation's earlier second row
+    link(org.bob, key=OTHER_ID)                     # and another's, under the id of a link that isn't this one
+    keys = {ID, OTHER_ID}
+    monkeypatch.setattr(link_channel_key, "drop_channel_key", lambda key, org: key in keys and not keys.remove(key))
+    assert link_approvals._drop_cached_grant(TOKEN, ORG) == {"grant_cleanup": True, "key_cleanup": True}
+    assert keys == {OTHER_ID} and link_rows.grants(ORG) == []
+
+
+def test_ones_own_design_link_in_the_personal_space(org, link):  # noqa: F811
+    design = _design("personal")
+    settings_ops.upsert_by_key(GRANTS, NETWORK_LINK_GRANT_REVISION, ID,
+                               _grant(org.ann, target=design, kind="design"), org="personal")
+    for space in ("personal", None):                # no organization is the personal space
+        assert link_serving.check_grant(TOKEN, org=space, grant_id=ID)["target_uuid"] == design
 
 
 def test_the_links_key_is_its_members(org, link, monkeypatch):  # noqa: F811

@@ -60,10 +60,15 @@ def grant(org: str | None, token: str, grant_id: str | None = None):
     By the row key the registry handed over with the token; or, when the
     caller holds only the token, by the key or the token written into the
     row: this member's row before another's, then the one with that key."""
-    own = own_persona(org)
-    rows = _rows(org, own)
     if grant_id is not None:
-        return next((row for row in rows if row.key == grant_id), None)
-    found = [row for row in rows if row.key == token or (
+        return next((row for row in _rows(org, own_persona(org)) if row.key == grant_id), None)
+    return next(iter(naming(org, token)), None)
+
+
+def naming(org: str | None, token: str, keys=()) -> list:
+    """The rows with *token*, as key or written in, or under one of *keys*:
+    this member's before another's, then the one keyed by the token."""
+    own = own_persona(org)
+    found = [row for row in _rows(org, own) if row.key == token or row.key in keys or (
         isinstance(row.payload, dict) and row.payload.get("token") == token)]
-    return min(found, key=lambda row: (not is_mine(row, own), row.key != token), default=None)
+    return sorted(found, key=lambda row: (not is_mine(row, own), row.key != token))
