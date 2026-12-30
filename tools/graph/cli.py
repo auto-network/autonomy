@@ -4413,6 +4413,12 @@ _SHOW_IT = ("  If this is about a screen, show it: add `![what it shows]({1})` w
             "for a row to swipe (graph note --help).")
 
 
+def _say_visible_to(result: dict) -> None:
+    """Who can see the note, at every write. An older dashboard doesn't say."""
+    if result.get("visible_to"):
+        print(f"  Visible to: {result['visible_to']}")
+
+
 def _say_warnings(result: dict) -> None:
     for warning in result.get("warnings") or []:
         print(f"  ⚠ {warning}", file=sys.stderr)
@@ -4597,6 +4603,7 @@ def cmd_note(args):
         f"  ✓ Note saved (src:{src_id[:12]}{prov_info}){rc_label} — "
         f"{result['lines']} lines, {result['chars']} chars"
     )
+    _say_visible_to(result)
     local_path = _auto_save_note(src_id, result["content"])
     print(f"  Local copy: {local_path}")
     _say_warnings(result)
@@ -4806,6 +4813,7 @@ def cmd_note_update(args):
             f"  ✓ Metadata updated (src:{src_id[:12]}) — "
             f"{', '.join(changed)} (no version bump)"
         )
+    _say_visible_to(result)
     for cid in result.get("integrated") or []:
         print(f"  ✓ Comment {cid[:12]} integrated")
     for cid in result.get("not_found_comments") or []:

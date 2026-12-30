@@ -3703,6 +3703,18 @@ def _check_duplicate_note(db, content: str) -> None:
         )
 
 
+def note_visible_to(org: str | None, publication_state: str | None) -> str:
+    """Who can see a note, in words, as the copying between computers and the
+    reads across organizations have it: every member of an organization gets
+    each of its notes in any state, and other organizations the public ones.
+    Links to a single note aren't counted."""
+    public = publication_state in PEER_VISIBLE_STATES
+    if not org or org == "personal":
+        return "only you, in all your organizations" if public else "only you"
+    members = f"every member of {org}"
+    return f"{members}, and other organizations" if public else members
+
+
 def create_note(
     content: str,
     *,
@@ -3867,6 +3879,7 @@ def create_note(
         "short_description": source.short_description,
         "keywords": source.keywords,
         "org": _resolve_org(org) or "",
+        "visible_to": note_visible_to(_resolve_org(org), source.publication_state),
         "lines": lines,
         "chars": len(content),
         "content": content,
@@ -4248,6 +4261,7 @@ def update_note(
         "new_version": next_version,
         "source_id": src_id,
         "org": origin_org or caller or "",
+        "visible_to": note_visible_to(origin_org or caller, resolved.get("publication_state")),
         "lines": body_lines,
         "chars": body_chars,
         "content": content if has_body_change else None,

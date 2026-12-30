@@ -300,6 +300,26 @@ def test_create_note_with_provenance_edge(orgs_root):
 # ── update_note ──────────────────────────────────────────────
 
 
+def test_a_note_says_who_can_see_it_at_every_write(orgs_root):
+    GraphDB.create_org_db("anchore").close()
+    GraphDB.create_org_db("personal", type_="personal").close()
+
+    for org, before, after in (
+        ("anchore", "every member of anchore", "every member of anchore, and other organizations"),
+        ("personal", "only you", "only you, in all your organizations"),
+    ):
+        note = ops.create_note(f"a draft of {org}", org=org)
+        assert note["visible_to"] == before
+        assert ops.update_note(note["id"], "second", org=org)["visible_to"] == before
+        # In no state is a note kept from the organization's members.
+        ops.promote_source(note["id"], "raw", org=org)
+        assert ops.update_note(note["id"], "third", org=org)["visible_to"] == before
+        for state in ("published", "canonical"):
+            ops.promote_source(note["id"], state, org=org)
+            assert ops.update_note(note["id"], state, org=org)["visible_to"] == after
+        assert ops.update_note(note["id"], title="A title", org=org)["visible_to"] == after
+
+
 def test_update_note_bumps_version(orgs_root):
     GraphDB.create_org_db("personal", type_="personal").close()
 

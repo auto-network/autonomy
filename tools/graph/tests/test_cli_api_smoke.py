@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -801,6 +802,7 @@ def test_cmd_note_routes_through_api(
     graph_cli.cmd_note(args)
     out = capsys.readouterr().out
     assert "Note saved" in out
+    assert "  Visible to: every member of autonomy\n" in out
     GraphDB.close_all_pooled()
     db = GraphDB.open_org_db("autonomy", mode="rw")
     try:
@@ -895,6 +897,7 @@ def test_cmd_note_update_routes_through_api(
     graph_cli.cmd_note_update(args)
     out = capsys.readouterr().out
     assert "Note updated" in out
+    assert "  Visible to: every member of autonomy" in out
     db = GraphDB.open_org_db("autonomy", mode="ro")
     try:
         row = db.conn.execute(
@@ -1168,6 +1171,8 @@ def test_cmd_attention_routes_through_api(
     never opens a local DB: the list, and one message with its context."""
     monkeypatch.setenv("GRAPH_ORG", "autonomy")
     monkeypatch.setattr("tools.dashboard.operator_words._machines", list)
+    # The server runs in this process, and its log goes to the same stdout.
+    monkeypatch.setattr(logging.getLogger("tools.dashboard.session_visibility"), "disabled", True)
     db = GraphDB.open_org_db("autonomy", mode="rw")
     src = Source(type="session", platform="claude", title="s", file_path="/sessions/s.jsonl", metadata={"session_type": "terminal", "container_name": "auto-1"})
     db.insert_source(src)
