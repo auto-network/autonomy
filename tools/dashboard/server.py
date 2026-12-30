@@ -16378,9 +16378,10 @@ async def api_design_create(request):
     return JSONResponse({"id": rev_id}, status_code=201)
 
 
-# Readable from another machine, limited to the caller's organization
-# (decision graph://ed11c7dc-c52): the handler hides other organizations'.
-@remote_api.remote("fleet", "org", org_scoped=True)
+# Readable from the operator's other machines, limited to the caller's
+# organization (decision graph://ed11c7dc-c52): the handler hides other
+# organizations'. Another member finds nothing.
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members="not found")
 async def api_design_poll(request):
     """Poll design revision status. 202 while pending, 200 with results when completed."""
     rev_id, err = _resolve_design_id_or_error(request.path_params["id"])
@@ -16407,9 +16408,10 @@ async def api_design_poll(request):
     })
 
 
-# Readable from another machine, limited to the caller's organization
-# (decision graph://ed11c7dc-c52): the handler hides other organizations'.
-@remote_api.remote("fleet", "org", org_scoped=True)
+# Readable from the operator's other machines, limited to the caller's
+# organization (decision graph://ed11c7dc-c52): the handler hides other
+# organizations'. Another member finds nothing.
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members="not found")
 async def api_design_get(request):
     """Get full design revision data for gallery rendering: the design's
     newest revision for its design id, that revision for a revision id, each

@@ -278,10 +278,10 @@ async def list_decks(request: Request) -> JSONResponse:
 
 
 # A deck is a design, which lives on the machine whose session made it:
-# readable from the operator's other machines and organization members'
-# dashboards (?_machine=, as Design Studio's routes), limited to the
-# caller's organization by the handler's own check.
-@remote_api.remote("fleet", "org", org_scoped=True)
+# readable from the operator's other machines (?_machine=, as Design Studio's
+# routes), limited to the caller's organization by the handler's own check.
+# Another member finds nothing.
+@remote_api.remote("fleet", "org", org_scoped=True, missing_for_members="design not found")
 async def get_deck(request: Request) -> JSONResponse:
     raw_id = request.path_params["design_id"]
     design = _get_design_by_revision_or_design_id(raw_id)

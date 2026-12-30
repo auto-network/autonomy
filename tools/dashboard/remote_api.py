@@ -146,6 +146,10 @@ class RemoteRule:
     #: session-record or owner lookup in a dashboard's database, which a
     #: host service does not have.
     self_authorizing: bool = False
+    #: The route is the operator's and their organization's sessions', not
+    #: another member's: a member gets a 404 with this text, the route's own
+    #: for what isn't there. None leaves it open to members.
+    missing_for_members: str | None = None
 
 
 @dataclass(frozen=True)
@@ -631,7 +635,8 @@ def remote(*kinds: str, session_field: str | None = None,
            check_is_runner: bool = False, present=None,
            org_bound_forward: bool = True, org_scoped: bool = False, forward_guard=None,
            max_body: int | None = MAX_BODY_BYTES, runtime: bool = False,
-           runtime_forward=None, self_authorizing: bool = False):
+           runtime_forward=None, self_authorizing: bool = False,
+           missing_for_members: str | None = None):
     if not kinds or any(k not in (FLEET, ORG, HOST) for k in kinds):
         raise ValueError("remote() takes 'fleet', 'org' and/or 'host'")
     if org_scoped and ORG not in kinds:
@@ -642,9 +647,11 @@ def remote(*kinds: str, session_field: str | None = None,
         raise ValueError("runtime_forward needs runtime")
     if self_authorizing and (ORG not in kinds or check_is_runner):
         raise ValueError("self_authorizing needs the 'org' kind and no dashboard checks")
+    if missing_for_members is not None and not org_scoped:
+        raise ValueError("missing_for_members needs org_scoped: who else would the 'org' kind be for?")
     rule = RemoteRule(tuple(kinds), session_field, check_is_runner, present,
                       org_bound_forward, org_scoped, forward_guard, max_body, runtime,
-                      runtime_forward, self_authorizing)
+                      runtime_forward, self_authorizing, missing_for_members)
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -802,6 +809,8 @@ async def enforce(rule: RemoteRule, request: Request, caller: RemoteCaller) -> R
     """The one enforcement point, before the handler runs."""
     if caller.kind not in rule.kinds:
         return _refuse(SCOPE_REFUSED, 403, "this route is not open to this caller")
+    if caller.kind == ORG and rule.missing_for_members is not None:
+        return JSONResponse({"error": rule.missing_for_members}, status_code=404)
     if caller.kind == ORG and rule.self_authorizing:
         return None             # the route checks the caller against its own records
     if caller.kind == FLEET and caller.org is None:
