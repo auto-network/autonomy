@@ -38,7 +38,7 @@ from typing import Any, Callable, Iterator
 
 from agents.capabilities.mailbox.backend import api
 from tools.dashboard import mail_kinds
-from tools.graph.schemas.mail_watch import ARRIVAL_SET_ID, CHILD_SAFETY, INTIMATE, SCHEMA_REVISION, STATE_SET_ID, WATCH_SET_ID
+from tools.graph.schemas.mail_watch import ARRIVAL_SET_ID, AT_ONCE_KINDS, CHILD_SAFETY, INTIMATE, SCHEMA_REVISION, STATE_SET_ID, WATCH_SET_ID
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,8 @@ DAY_S = 86400
 #: material kept for a year after it was submitted, so that record goes by its
 #: closing, and an open one never goes.
 KEEP_S, WARN_S, KEEP_CHILD_SAFETY_S = 90 * DAY_S, 80 * DAY_S, 366 * DAY_S
-#: Kinds the operator reads at once, and those they read when a day has passed.
-AT_ONCE_KINDS, AFTER_A_DAY_KINDS = (CHILD_SAFETY, INTIMATE), ("authority", "copyright")
+#: Kinds the operator reads when a day has passed; AT_ONCE_KINDS they read at once.
+AFTER_A_DAY_KINDS = ("authority", "copyright")
 READ_PAGE = "/api/mail-watch/to-read"
 
 AT_ONCE = 100                   # messages of one folder in one look; the rest a minute later

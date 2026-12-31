@@ -42,6 +42,8 @@ SCHEMA_REVISION = 1
 #: What a message seems to be about, by words alone. ``unsorted``: none of the
 #: words. ``no-text``: nothing readable. ``child-safety`` and ``intimate-images`` go to the operator.
 CHILD_SAFETY, INTIMATE = "child-safety", "intimate-images"
+#: What the operator reads at once. A list of words without a rule for each is refused.
+AT_ONCE_KINDS = (CHILD_SAFETY, INTIMATE)
 KINDS = (CHILD_SAFETY, "authority", INTIMATE, "copyright", "personal-data", "security", "unsorted", "no-text")
 #: new: nobody was told; told; closed.
 STATES = ("new", "told", "closed")
@@ -149,7 +151,7 @@ def bounded(pattern: str) -> list[str]:
     anything but plain characters inside a repetition, or too many
     repetitions behind each other. Everything on the computer that waits for
     this program would wait as long. mail_kinds.py measures the rest."""
-    import re._parser as parser
+    import re._parser as parser     # not a public module: if a newer Python lacks it, every list is refused, and the tests say so
     words: list[str] = []
 
     def walk(items: Any, repeated: bool) -> int:
@@ -221,5 +223,6 @@ class MailWatchWordsV1(SettingSchema):
                 # The pattern itself is not repeated: this text may stand in a log.
                 said = str(exc) if type(exc) is ValueError else "not a regular expression"
                 raise SchemaValidationError(f"{cls.__name__}: the pattern of rule {n} is refused: {said}") from None
-        if CHILD_SAFETY not in {rule["kind"] for rule in rules}:
-            raise SchemaValidationError(f"{cls.__name__}: there is no rule for {CHILD_SAFETY}")
+        for kind in AT_ONCE_KINDS:
+            if kind not in {rule["kind"] for rule in rules}:
+                raise SchemaValidationError(f"{cls.__name__}: there is no rule for {kind}")

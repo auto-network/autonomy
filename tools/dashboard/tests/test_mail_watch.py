@@ -516,7 +516,7 @@ def test_a_pattern_that_could_hold_up_the_computer_is_refused_and_not_repeated(p
 
 def test_a_pattern_of_good_form_that_is_slow_is_refused_before_it_is_used():
     import time
-    slow = {"rules": [{"kind": "child-safety", "pattern": r"quix\w{0,200}\w{0,200}\w{0,200}fnord"}]}
+    slow = {"rules": [{"kind": "child-safety", "pattern": r"quix\w{0,200}\w{0,200}\w{0,200}fnord"}, {"kind": "intimate-images", "pattern": "wumpel"}]}
     schemas.MailWatchWordsV1.validate(slow)
     began = time.monotonic()
     with pytest.raises(mail_kinds.NoWords, match="too slow"):
@@ -524,7 +524,7 @@ def test_a_pattern_of_good_form_that_is_slow_is_refused_before_it_is_used():
     assert time.monotonic() - began < 2
 
 
-@pytest.mark.parametrize("words", [None, {}, {"rules": []}, {"rules": [{"kind": "copyright", "pattern": "draxly"}]}, {"rules": [{"kind": "child-safety", "pattern": "a*b"}]}])
+@pytest.mark.parametrize("words", [None, {}, {"rules": []}, {"rules": [{"kind": "copyright", "pattern": "draxly"}]}, {"rules": [{"kind": "child-safety", "pattern": "zorble"}]}, {"rules": [{"kind": "intimate-images", "pattern": "wumpel"}]}, {"rules": [{"kind": "child-safety", "pattern": "a*b"}]}])
 def test_without_a_good_list_nothing_is_sorted_and_the_operator_hears_of_it(world, words):
     world.words = words
     world.server.add(letter("abuse@example.com", subject="zorble"))
