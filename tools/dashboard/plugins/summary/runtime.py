@@ -810,9 +810,11 @@ def _act_on_answer(action: dict, option: str | None) -> dict | None:
     from tools.dashboard.plugins.summary import answering
     if action.get("kind") == answering.KIND:
         return answering_service().on_answer(action, option)
-    from tools.dashboard import openrouter_usage, use_control
+    from tools.dashboard import mail_watch, openrouter_usage, use_control
     if action.get("kind") == openrouter_usage.CARD_ACTION:
         return                                  # done on OpenRouter's site; the next reading shows it
+    if action.get("kind") == mail_watch.CARD_ACTION:
+        return mail_watch.on_card_answer(action, option)
     use_control.on_card_answer(action, option)
 
 

@@ -247,7 +247,7 @@ from tools.dashboard.tmux_send import (
 )
 from tools.graph import ops as graph_ops
 from agents import use_gate
-from tools.dashboard import use_control
+from tools.dashboard import mail_watch_routes, use_control
 from tools.graph.db import OrganizationLeft
 from tools.graph.settings_ops import VaultSealerMissing
 from tools.vault.key_sealer import VaultSealerNotReady
@@ -27757,6 +27757,7 @@ routes = [
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,
+    *mail_watch_routes.ROUTES,
     *auto_choice.routes,
     *auto_voice.routes,
     Route("/api/dispatch/limits", api_dispatch_limits_get),
@@ -28441,6 +28442,7 @@ async def _design_lifecycle_sweeper() -> None:
 _design_lifecycle_task: asyncio.Task | None = None
 _fleet_pause_watch_task: asyncio.Task | None = None
 _service_watch_task: asyncio.Task | None = None
+_mail_watch_task: asyncio.Task | None = None
 _removed_computers_task: asyncio.Task | None = None
 
 
@@ -29260,7 +29262,7 @@ async def _on_shutdown():
     global _codex_credentials_refresh_task
     global _settings_mediator_started, _serving_bootstrap_task
     global _event_proxy_task
-    global _vault_release_sweeper_task, _fleet_pause_watch_task, _service_watch_task, _removed_computers_task
+    global _vault_release_sweeper_task, _fleet_pause_watch_task, _service_watch_task, _mail_watch_task, _removed_computers_task
     # Uvicorn closes SSE sockets before it calls this lifespan hook. Under the
     # hand-off supervisor the replacement is already serving by now, so this
     # stamp marks the start of the only gap clients can see: from here until
@@ -29411,6 +29413,7 @@ async def _on_shutdown():
             _vault_release_sweeper_task,
             _fleet_pause_watch_task,
             _service_watch_task,
+            _mail_watch_task,
             _removed_computers_task,
         )
         if t and not t.done()
@@ -29437,6 +29440,7 @@ async def _on_shutdown():
     _vault_release_sweeper_task = None
     _fleet_pause_watch_task = None
     _service_watch_task = None
+    _mail_watch_task = None
     _removed_computers_task = None
     global _plugin_background_supervisor
     if _plugin_background_supervisor is not None:
@@ -29709,6 +29713,14 @@ async def _activate_worker(reason: str) -> None:
             _service_watch_task is None or _service_watch_task.done()):
         from tools.dashboard import service_watch
         _service_watch_task = asyncio.create_task(service_watch.run(), name="service-watch")
+
+    # The mailboxes people outside write to (dashboard.mail-watch; no row on
+    # this computer, nothing read). Activation-only: one per machine.
+    global _mail_watch_task
+    if not os.environ.get("DASHBOARD_MOCK") and (
+            _mail_watch_task is None or _mail_watch_task.done()):
+        from tools.dashboard import mail_watch
+        _mail_watch_task = asyncio.create_task(mail_watch.run(), name="mail-watch")
 
     # Records this computer's connection for the person's others, and ends a
     # removed computer's at the network. Activation-only: one per machine.

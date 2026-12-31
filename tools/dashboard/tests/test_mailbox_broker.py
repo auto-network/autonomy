@@ -88,6 +88,9 @@ class FakeIMAP:
             return "OK", out
         raise AssertionError(f"unexpected IMAP command {command}")
 
+    def response(self, code):
+        return code, [b"1"]
+
     def logout(self):
         self.calls.append(("logout",))
 

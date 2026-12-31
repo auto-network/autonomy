@@ -126,6 +126,9 @@ SESSIONS_MAY = {
     "its own organization's key into its own session, nobody is asked; a secured one goes another way": """
         POST /api/vault/credential/{set_id}/{name}/deliver
     """,
+    "a record of its organization's watched mailbox; one the operator has to read themselves only they close": """
+        POST /api/mail-watch/arrivals/{key}/close
+    """,
     "pages and missions of its organization": """
         POST /api/design
         POST /api/design-studio/designs/{design_id}/status

@@ -243,15 +243,47 @@ class _Session:
             self.m = _IMAP(self.cfg.imap_host, self.cfg.imap_port,
                            ssl_context=ssl.create_default_context(), timeout=20)
             self.m.login(self.cfg.username, self.cfg.password)
-            typ, data = self.m.select(_quote(self.cfg.folder), readonly=True)
         except (imaplib.IMAP4.error, OSError) as e:
             self._close()
             raise MailboxError(self.cfg.scrub(f"IMAP {self.cfg.imap_host}: {e}")) from None
-        if typ != "OK":
+        try:
+            self.open(self.cfg.folder)
+        except MailboxError:
             self._close()
-            raise MailboxError(f"cannot open folder {self.cfg.folder!r}: {_text(data)}")
-        self.count = int(_text(data) or 0)
+            raise
         return self
+
+    def open(self, folder: str) -> int:
+        """Open *folder* read-only; its UIDVALIDITY, 0 when the server names none."""
+        try:
+            typ, data = self.m.select(_quote(folder), readonly=True)
+        except (imaplib.IMAP4.error, OSError) as e:
+            raise MailboxError(self.cfg.scrub(f"IMAP {self.cfg.imap_host}: {e}")) from None
+        if typ != "OK":
+            raise MailboxError(f"cannot open folder {folder!r}: {_text(data)}")
+        self.count = int(_text(data) or 0)
+        _typ, valid = self.m.response("UIDVALIDITY")
+        return int(_text(valid) or 0)
+
+    def folders(self) -> list[tuple[set[str], str]]:
+        """(flags in lower case, name) of every folder."""
+        try:
+            typ, data = self.m.list()
+        except (imaplib.IMAP4.error, OSError) as e:
+            raise MailboxError(self.cfg.scrub(f"IMAP LIST: {e}")) from None
+        if typ != "OK":
+            raise MailboxError(f"IMAP LIST refused: {_text(data)}")
+        out = []
+        for item in data:
+            head, literal = item if isinstance(item, tuple) else (item, None)
+            m = _LISTED.match(head or b"")
+            if not m:
+                continue
+            name = literal if literal is not None else m.group(2).strip()
+            if literal is None and name.startswith(b'"'):
+                name = re.sub(rb"\\(.)", rb"\1", name[1:-1])
+            out.append(({f.lower() for f in m.group(1).decode("ascii", "replace").split()}, name.decode("ascii", "replace")))
+        return out
 
     def __exit__(self, *exc):
         self._close()
@@ -272,6 +304,9 @@ class _Session:
         if typ != "OK":
             raise MailboxError(f"IMAP {command} refused: {_text(data)}")
         return data
+
+
+_LISTED = re.compile(rb'\(([^)]*)\) (?:"(?:\\.|[^"])*"|NIL) ?(.*)', re.S)
 
 
 def _quote(folder: str) -> str:

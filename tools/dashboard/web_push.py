@@ -69,6 +69,7 @@ _BUDGET_LIMITS = {
                               # neither starve nor spend approval pushes
     "service_outage": 6,      # a watched service: an outage also pauses the
                               # fleet, whose pushes must not use this one up
+    "mail_watch": 6,          # reports from outside, which anybody can send
 }
 
 SCHEMA = """
@@ -477,6 +478,26 @@ def register_service_watch_sync(key: str, since: float, *, back: bool,
     return count
 
 
+#: A message to a watched mailbox needs the operator (mail_watch.py).
+MAIL_WATCH = "mail_watch"
+
+
+def register_mail_watch_sync(card_id: str, *, fault: bool) -> int:
+    """Notify the operator of the front page card *card_id*, once for each.
+    The number of devices it goes to. A locked screen may show the words, so
+    they never say what the message is about. *fault*: it is about the check
+    itself, which false reports must not be able to keep quiet."""
+    count = _register_attention(
+        event_id=f"mail-watch:{card_id}", event_version=1, application="mail-watch",
+        attention_class=MAIL_WATCH, route="/summary", coalesce_key=f"mail-watch:{card_id}",
+        delivery_class="normal", budget_class="system_health" if fault else "mail_watch", grace_seconds=0,
+        detail="Support mail\nSupport mail needs you.",
+    )
+    if count:
+        wake_worker()
+    return count
+
+
 def open_service_outage(key: str, *, db_path: Path | str | None = None) -> float | None:
     """Start of the newest outage of *key* that was notified and has no
     "answers again" yet, or None."""
@@ -747,7 +768,7 @@ def _payload_for(row: dict) -> str:
     elif row["attention_class"] == FLEET_SYNC_PAUSED and row.get("detail"):
         title = "Fleet synchronization paused"
         body = str(row["detail"])
-    elif row["attention_class"] == SERVICE_WATCH and row.get("detail"):
+    elif row["attention_class"] in (SERVICE_WATCH, MAIL_WATCH) and row.get("detail"):
         title, _, body = str(row["detail"]).partition("\n")
     else:
         title = "Autonomy needs your attention"
