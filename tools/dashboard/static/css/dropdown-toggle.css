@@ -325,6 +325,7 @@
    width, so that the list below stays where it is. Where it gets tight the sort's own
    name is cut first. */
 .sessions-line { flex-wrap: nowrap; min-width: 0; }
+.sessions-line h2::before { content: '● '; }      /* the dot is not part of the heading's name */
 .sessions-line .active-sort-controls { min-width: 0; }
 .sessions-line .sort-wrap:not(.kind-filter) { min-width: 0; }
 .sessions-line .sort-toggle { min-width: 0; }
