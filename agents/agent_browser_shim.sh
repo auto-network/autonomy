@@ -18,8 +18,8 @@
 #     legitimately run one browser per worker set it);
 #   * a sentinel per daemon — a detached watcher that notices when the daemon
 #     exits without an explicit `close` (idle limit or crash), reaps any
-#     Chrome tree left behind, and posts one task notification to the
-#     session through the dashboard so the agent knows the browser is gone;
+#     Chrome tree left behind, logs idle cleanup, and notifies the session
+#     if the daemon exited unexpectedly;
 #   * `agent-browser ps`   — live sessions, Chrome process counts, RSS, idle
 #                            time, plus orphaned Chrome trees no daemon owns;
 #   * `agent-browser reap` — kill orphaned Chrome trees (default), sessions
@@ -34,6 +34,7 @@
 # State lives beside the upstream sidecar files (<name>.pid / .sock):
 #   <name>.last      mtime = last command through the shim (idle clock)
 #   <name>.closed    marker: the session was closed on purpose; stay quiet
+#   <name>.idle     marker: report idle closure on next use
 #   <name>.sentinel  "<sentinel pid> <daemon pid>" of the running watcher
 #   janitor.log      what the sentinel and reap did, with timestamps
 set -u
@@ -250,7 +251,8 @@ if [ "${1:-}" = "__sentinel" ]; then
     [ "$T" -gt 0 ] && extra=" Also reaped $T orphaned Chrome tree(s) ($P processes, ~$((R / 1024)) MB)."
     threshold=$(( idle_limit_s - SENTINEL_POLL_S - 1 )); [ "$threshold" -lt 0 ] && threshold=0
     if [ -n "$idle" ] && [ "$idle" -ge "$threshold" ]; then
-        notify idle-closed "$name:$dpid" "agent-browser: browser session '$name' was closed automatically after $(fmt_dur "$idle") without commands (idle limit $(fmt_dur "$idle_limit_s")); its Chrome is gone and its memory is back. Run \`agent-browser open <url>\` again when you next need it.$extra Live browser sessions now: $(live_summary)."
+        log "sentinel exit session=$name: idle for $(fmt_dur "$idle") (limit $(fmt_dur "$idle_limit_s")).$extra"
+        touch "$STATE_DIR/$name.idle"
     else
         notify exited "$name:$dpid" "agent-browser: the daemon for browser session '$name' exited without being closed (idle ${idle:-unknown}s, so not the idle limit); page state is lost.$extra Live browser sessions now: $(live_summary)."
     fi
@@ -404,6 +406,17 @@ fi
 case "$VERB" in
     ""|--help|-h|--version|-V|doctor|skills|install|upgrade|profiles|session|dashboard) ;;
     *) touch "$STATE_DIR/$SESSION.last" 2>/dev/null ;;
+esac
+
+case "$VERB" in
+    open|close) rm -f "$STATE_DIR/$SESSION.idle" ;;
+    ""|--help|-h|--version|-V|doctor|skills|install|upgrade|profiles|session|dashboard) ;;
+    *)
+        if [ -e "$STATE_DIR/$SESSION.idle" ]; then
+            printf "agent-browser: session '%s' closed while idle. Run agent-browser --session %q open <url> to open the page again.\n" "$SESSION" "$SESSION" >&2
+            rm -f "$STATE_DIR/$SESSION.idle"
+        fi
+        ;;
 esac
 
 "$REAL" "${PASS[@]}"

@@ -165,23 +165,21 @@ def test_open_guard_refuses_second_session_until_told_otherwise(shim):
     assert _counts(shim)["sessions"] == 0
 
 
-def test_idle_limit_closes_browser_and_notifies_session(shim):
+def test_idle_limit_closes_browser_quietly(shim):
     assert shim("--session", "idle", "open", "about:blank", AGENT_BROWSER_IDLE_TIMEOUT_MS="3000").returncode == 0
-    assert (shim.state / "idle.sentinel").exists()
+    sentinel = shim.state / "idle.sentinel"
+    assert sentinel.exists()
 
-    assert _wait(lambda: any(p["body"].get("status") == "idle-closed" for p in shim.posts), 25)
-    post = next(p for p in shim.posts if p["body"]["status"] == "idle-closed")
-    assert post["path"] == "/api/session/notify"
-    assert post["auth"] == "Bearer test-token"
-    body = post["body"]
-    assert body["tmux_session"] == "shim-test"
-    assert body["kind"] == "agent-browser"
-    assert body["notification_id"].startswith("agent-browser:idle:")
-    assert "closed automatically" in body["summary"] and "'idle'" in body["summary"]
-
+    assert _wait(lambda: (shim.state / "idle.idle").exists(), 25)
+    assert not sentinel.exists()
     assert _counts(shim) == {"sessions": 0, "orphans": 0, "rss_mb": 0}
     assert not (shim.state / "idle.pid").exists()
-    assert not (shim.state / "idle.sentinel").exists()
+    assert shim.posts == []
+    assert "session=idle: idle for" in (shim.state / "janitor.log").read_text()
+
+    result = shim("--session", "idle", "get", "title")
+    assert "Run agent-browser --session idle open <url> to open the page again." in result.stderr
+    assert shim.posts == []
 
 
 def _summary_of_a_death(shim, session: str) -> str:
