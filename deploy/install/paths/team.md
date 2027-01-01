@@ -6,10 +6,10 @@ with the user as founder and real invitations in their teammates' hands.
 1. Found with a real org name (not "personal") — renaming later is not the
    smooth path.
 2. Before the first invitation, tell the user: "Members can write to each
-   other's sessions. Every message says who wrote it, and the session acts on
-   it like on yours. Members can also change the organization's workspaces.
-   Where you trust the organization fully, its workspaces decide what a session
-   may do on your computer. Invite only people you trust with that."
+   other's sessions. Your session acts on their messages as it does on yours.
+   Members can also change the organization's workspaces. Where you trust the
+   organization fully, its workspaces decide what a session may do on your
+   computer. Invite only people you trust with that."
 3. After identity, open the dashboard's organization surface and mint
    invitations. They go through the Autonomy Network; if the node isn't
    connected to it, the dashboard asks for that first. Per-invite choices that
