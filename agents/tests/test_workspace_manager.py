@@ -3381,8 +3381,10 @@ def cut_off(tmp_path, monkeypatch):
     def resume(writable=True, **kw):
         proj = ProjectConfig(id="w", name="w", description="", image="img", graph_project="gp", repos=(
             RepoMount.from_url(url=str(upstream), mount="/workspace/upstream", writable=writable),))
-        return wm.prepare_session_mounts(proj, session, repos_dir=tmp_path / "repos", worktrees_dir=worktrees_dir,
-                                         **{"resumed": True, **kw})
+        return wm.prepare_session_mounts(
+            proj, session if writable else "sess-readonly", repos_dir=tmp_path / "repos",
+            worktrees_dir=worktrees_dir, **{"resumed": True, **kw},
+        )
     return SimpleNamespace(resume=resume, git=git, clone=clone, worktree=worktree,
                            state=lambda: (git("rev-parse", "HEAD"), git("status", "--porcelain"), git("branch", "-vv")))
 
@@ -3400,6 +3402,53 @@ def test_a_session_whose_folder_is_here_resumes_without_what_is_outside(cut_off,
     assert cut_off.resume(writable=False)[str(cut_off.clone)] == "/workspace/upstream:ro"
 
 
+def test_resume_uses_the_worktree_when_the_workspace_source_changes(tmp_path):
+    original_dir = tmp_path / "original"
+    original_dir.mkdir()
+    original = _make_upstream(original_dir)
+    secondary_dir = tmp_path / "secondary"
+    secondary_dir.mkdir()
+    secondary = _make_upstream(secondary_dir).rename(secondary_dir / "second.git")
+    replacement = tmp_path / "unavailable" / original.name
+    new = tmp_path / "unavailable" / "new.git"
+    replacement.mkdir(parents=True)
+    new.mkdir()
+    repos_dir = tmp_path / "repos"
+    worktrees_dir = tmp_path / "worktrees"
+    session = "sess-source-changed"
+
+    def prepare(source, *, added=False, **kwargs):
+        sources = [(source, "/workspace/primary"), (secondary, "/workspace/second")]
+        if added:
+            sources.append((new, "/workspace/new"))
+        project = ProjectConfig(id="w", name="w", description="", image="img", graph_project="gp",
+                                repos=tuple(RepoMount.from_url(url=str(url), mount=mount, writable=True)
+                                            for url, mount in sources))
+        return wm.prepare_session_mounts(project, session, repos_dir=repos_dir,
+                                         worktrees_dir=worktrees_dir, **kwargs)
+
+    first = prepare(original)
+    primary = next(Path(path) for path, mount in first.items() if mount == "/workspace/primary")
+    second = next(Path(path) for path, mount in first.items() if mount == "/workspace/second")
+    (primary / "README.md").write_text("changed")
+    (second / "draft.txt").write_text("draft")
+
+    notices = []
+    assert prepare(replacement, resumed=True, resume_notices=notices) == first
+    assert len(notices) == 1 and "source change" in notices[0]
+    assert (primary / "README.md").read_text() == "changed"
+    assert (second / "draft.txt").read_text() == "draft"
+
+    (second / "draft.txt").unlink()
+    second_clone = wm.managed_clone_path(str(secondary), repos_dir=repos_dir)
+    wm.git_at(["worktree", "remove", str(second)], cwd=second_clone, check=True)
+    notices.clear()
+    assert prepare(replacement, resumed=True, added=True, resume_notices=notices,
+                   previous_repo_mounts=["/workspace/primary", "/workspace/second"]) == first
+    assert (second / "README.md").read_text() == "hi\n"
+    assert any("without new.git" in notice for notice in notices)
+
+
 @pytest.mark.parametrize("broken", ["gone", "its list of files", "its commit"])
 def test_a_folder_that_isnt_whole_is_prepared_as_at_first_and_says_what_fails(cut_off, broken):
     import shutil
@@ -3411,7 +3460,8 @@ def test_a_folder_that_isnt_whole_is_prepared_as_at_first_and_says_what_fails(cu
         (metadata / "index").write_bytes(b"\0" * 40)
     else:
         (metadata / "HEAD").write_bytes(b"\0" * 41)
-    with pytest.raises(wm.WorkspaceError, match="fetch origin"):
+    reason = "fetch origin" if broken == "gone" else "Git cannot read the existing worktree"
+    with pytest.raises(wm.WorkspaceError, match=reason):
         cut_off.resume()
 
 

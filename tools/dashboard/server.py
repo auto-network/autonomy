@@ -12169,6 +12169,11 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
                     loop,
                 )
 
+        choices = dashboard_db.launch_choices(dashboard_db.get_session(tmux_name))
+        if choices is not None and "repo_mounts" not in choices:
+            dashboard_db.set_launch_choices(tmux_name, {
+                **choices, "repo_mounts": [repo.mount for repo in proj.repos],
+            })
         project_mounts = prepare_session_mounts(
             proj,
             tmux_name,
@@ -12492,14 +12497,24 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             proj = _workspace_of_start(cfg)
             if _waits_for_image(job, proj):
                 return
+            choices = dashboard_db.launch_choices(dashboard_db.get_session(tmux_name)) or {}
+            resume_notices: list[str] = []
             mounts = prepare_session_mounts(
                 proj,
                 tmux_name,
                 resumed=True,
+                resume_notices=resume_notices,
+                previous_repo_mounts=choices.get("repo_mounts"),
                 git_timeout=_LIFECYCLE_PREPARING_TIMEOUT_S,
                 moved=prepare.moved,
             )
             _remaining_step_timeout(prepare.deadline, "preparing")
+            if resume_notices:
+                row = dashboard_db.get_session(tmux_name) or {}
+                topics = json.loads(row.get("topics") or "[]")
+                dashboard_db.update_topics(tmux_name, list(dict.fromkeys(
+                    [*resume_notices, *topics]
+                )))
         else:
             proj = None
             mounts = None
