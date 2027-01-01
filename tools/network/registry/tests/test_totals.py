@@ -255,9 +255,9 @@ def test_ours_and_who_is_left_out_are_counted_only_in_the_bytes(tmp_path, monkey
 
 
 @pytest.mark.parametrize(("memory", "connections", "status"), [
-    (399_000_000, 6_999, 503),
-    (401_000_000, 7_001, 503),
-    (401_000_000, 6_999, 200),
+    (399_000_000, 4_999, 503),
+    (401_000_000, 5_001, 503),
+    (401_000_000, 4_999, 200),
 ])
 def test_room_checks_host_capacity(client, app, monkeypatch, memory, connections, status):
     from tools.network.registry import totals

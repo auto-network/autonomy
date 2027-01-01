@@ -59,7 +59,7 @@ DISK_USED_LOW_PCT = 85
 
 
 MEMORY_LOW_BYTES = 400_000_000
-CONNECTIONS_LOW = 7_000
+CONNECTIONS_LOW = 5_000
 
 
 def available_memory() -> int | None:

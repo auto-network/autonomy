@@ -12,10 +12,12 @@ RESTIC=${RESTIC:-/usr/bin/restic}
 STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SECONDS=0
 STAGE=
+DONE=
 install -d -m 0750 "$STATUS_DIR"
 record_run() {
     local result=$? record
     trap - EXIT
+    if [[ -z "$DONE" && "$result" == 0 ]]; then result=143; fi
     if [[ -n "$STAGE" ]]; then
         rm -rf -- "$STAGE" || true
     fi
@@ -24,6 +26,9 @@ record_run() {
        ! mv -- "$record" "$STATUS_DIR/run-${record##*.}"; then
         echo "registry backup: could not record run" >&2
         if [[ "$result" == 0 ]]; then result=1; fi
+    fi
+    if ! find "$STATUS_DIR" -maxdepth 1 -type f \( -name 'run-??????' -o -name '.run.??????' \) -mmin +129600 -delete; then
+        echo "registry backup: could not delete expired run records" >&2
     fi
     exit "$result"
 }
@@ -81,3 +86,4 @@ printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SNAPSHOT_ID" \
 chmod 0640 "$STATUS_DIR/last-success.tmp"
 mv "$STATUS_DIR/last-success.tmp" "$STATUS_DIR/last-success"
 echo "registry backup: complete snapshot=$SNAPSHOT_ID"
+DONE=1

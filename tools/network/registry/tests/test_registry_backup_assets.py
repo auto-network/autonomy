@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import sys
+import time
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -42,16 +44,20 @@ def _run_backup(
         check=False,
         capture_output=True,
         text=True,
-        env={
-            **os.environ,
-            "APP_DIR": str(REPO_ROOT),
-            "REGISTRY_DB_PATH": str(database),
-            "REGISTRY_BACKUP_STATUS_DIR": str(tmp_path / "status"),
-            "CREDENTIALS_DIRECTORY": str(credentials),
-            "PYTHON": sys.executable,
-            "RESTIC": str(restic),
-        },
+        env=_backup_env(tmp_path, database, credentials, restic),
     )
+
+
+def _backup_env(tmp_path, database, credentials, restic):
+    return {
+        **os.environ,
+        "APP_DIR": str(REPO_ROOT),
+        "REGISTRY_DB_PATH": str(database),
+        "REGISTRY_BACKUP_STATUS_DIR": str(tmp_path / "status"),
+        "CREDENTIALS_DIRECTORY": str(credentials),
+        "PYTHON": sys.executable,
+        "RESTIC": str(restic),
+    }
 
 
 def test_backup_job_creates_verified_snapshot_and_success_marker(
@@ -69,9 +75,16 @@ def test_backup_job_creates_verified_snapshot_and_success_marker(
     )
     restic.chmod(0o755)
 
+    status = tmp_path / "status"
+    status.mkdir()
+    expired = status / "run-abcdef"
+    expired.write_text("old run")
+    os.utime(expired, (0, 0))
+
     result = _run_backup(tmp_path, database, credentials, restic)
 
     assert result.returncode == 0
+    assert not expired.exists()
     assert "snapshot=abc123" in result.stdout
     assert "bearer-must-not-be-logged" not in result.stdout + result.stderr
     assert (tmp_path / "status/last-success").read_text().endswith(" abc123\n")
@@ -140,3 +153,30 @@ def test_backup_unit_has_hourly_credentials_and_no_destructive_retention() -> No
     assert " prune " not in script
     restore = (DEPLOY / "restore-registry.sh").read_text()
     assert "scratch target must be under /tmp or /var/tmp" in restore
+
+
+def test_stopped_backup_records_failure(tmp_path: Path) -> None:
+    database = tmp_path / "registry.db"
+    _database(database)
+    credentials = _credentials(tmp_path / "credentials")
+    restic = tmp_path / "restic"
+    restic.write_text('#!/bin/sh\ntouch "$REGISTRY_BACKUP_STATUS_DIR/ready"\nexec sleep 30\n')
+    restic.chmod(0o755)
+    status = tmp_path / "status"
+    with subprocess.Popen(
+        [str(DEPLOY / "backup-registry.sh")],
+        env=_backup_env(tmp_path, database, credentials, restic),
+        start_new_session=True,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 5
+            while not (status / "ready").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert (status / "ready").exists()
+        finally:
+            os.killpg(process.pid, signal.SIGTERM)
+        assert process.wait(timeout=5) != 0
+    (record,) = status.glob("run-*")
+    _, result, _ = record.read_text().split()
+    assert result == "143"
+    assert not (status / "last-success").exists()
