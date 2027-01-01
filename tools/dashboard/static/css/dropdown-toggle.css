@@ -332,9 +332,9 @@
 
 /* Which sessions are listed: one button with the sort's look. */
 .kind-filter { flex: none; }
-.kind-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative; min-width: 44px; height: 28px; padding: 0 10px; background: var(--color-gray-800); border: 1px solid var(--color-gray-700); color: var(--color-gray-300); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
+.kind-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative; min-width: 44px; height: 28px; padding: 0 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px; color: var(--color-gray-300); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
 .kind-button::after { content: ''; position: absolute; inset: -9px -1px; }      /* the finger has 46 px */
-.kind-button:hover { background: var(--color-gray-700); }
+.kind-button:hover { background: #334155; }
 .kind-button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 .kind-button svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .kind-button.is-on { background: var(--color-indigo-400); border-color: var(--color-indigo-400); color: var(--color-gray-950); }
