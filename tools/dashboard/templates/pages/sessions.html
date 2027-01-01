@@ -12,8 +12,8 @@
          :class="{ 'has-one': selectedOrg && !lostOrg, 'more-left': orgsMore.left, 'more-right': orgsMore.right }"
          x-ref="orgs" @scroll.passive="orgsEdges()" x-init="new ResizeObserver(() => orgsEdges()).observe($el)" x-effect="orgFilterList.length; $nextTick(() => orgsEdges())">
       <template x-for="o in orgFilterList" :key="o.slug">
-        <button type="button" @click="pickOrgFilter(o.slug === selectedOrg ? '' : o.slug)" :aria-pressed="String(o.slug === selectedOrg)"
-                :aria-label="o.name" :title="o.name" :data-testid="'org-filter-option-' + o.slug">
+        <button type="button" @click="tapOrg(o)" :aria-pressed="String(o.slug === selectedOrg)" :class="{ 'is-hosts': orgHosts && o.slug === selectedOrg }"
+                :aria-label="o.name + (orgHosts && o.slug === selectedOrg ? ', host terminals' : '')" :title="o.name" :data-testid="'org-filter-option-' + o.slug">
           <span :style="{ '--org': o.color || 'var(--color-gray-500)' }"><template x-if="o.favicon"><img :src="o.favicon" alt=""></template><template x-if="!o.favicon"><b x-text="o.initial"></b></template></span>
         </button>
       </template>
@@ -407,8 +407,8 @@
       <div class="text-gray-500 text-sm" x-text="activeEmptyMessage()" data-testid="active-empty-msg"></div>
     </template>
     <div class="sc-card-list" style="display:flex;flex-direction:column;gap:6px">
-      <template x-for="s in sortedInteractive" :key="s.session_id">
-        <div @click="navigate(s)" data-testid="session-card" :data-session-id="s.session_id">
+      <template x-for="s in cards" :key="s.session_id">
+        <div :class="{ 'is-away': !isShown(s) }" @click="navigate(s)" data-testid="session-card" :data-session-id="s.session_id">
           {% include 'partials/session-card.html' %}
         </div>
       </template>
@@ -473,8 +473,8 @@
          Uses a <div> with @click="navigate(s)" (matching Active) so the
          org-icon in session-card.html can stopPropagation to open the
          actions menu without triggering the row-level navigation. -->
-    <div class="sc-card-list" style="display:flex;flex-direction:column;gap:6px">
-      <template x-for="s in filtered" :key="s.id">
+    <div class="sc-card-list" style="display:flex;flex-direction:column;gap:6px" x-effect="showRecentCards(filtered)">
+      <template x-for="s in recentCards" :key="s.id">
         <div @click="navigate(s)" data-testid="recent-session-row"
              :data-session-id="s.session_id" :data-session-type="s.session_type">
           {% include 'partials/session-card.html' %}

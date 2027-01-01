@@ -179,7 +179,7 @@
 .sessions-orgs::-webkit-scrollbar { display: none; }
 .sessions-orgs.more-left { --fade-l: 10px; }
 .sessions-orgs.more-right { --fade-r: 10px; }
-.sessions-orgs button { flex: 0 0 var(--org-step, 44px); height: 44px; display: grid; place-items: center; touch-action: pan-x; transition: opacity .2s; }
+.sessions-orgs button { flex: 0 0 var(--org-step, 44px); height: 44px; display: grid; place-items: center; touch-action: pan-x; }
 .sessions-orgs span { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; overflow: hidden; background: var(--org); color: #fff; font-size: 13px; line-height: 1; }
 .sessions-orgs span:has(img) { background: none; }
 .sessions-orgs img { width: 100%; height: 100%; object-fit: cover; }
@@ -187,6 +187,8 @@
 .sessions-orgs.has-one button[aria-pressed="true"] { opacity: 1; }
 .sessions-orgs button[aria-pressed="true"] span { box-shadow: 0 0 0 2px var(--color-gray-950), 0 0 0 4px var(--org); }
 .sessions-orgs button[aria-pressed="true"] span:has(img) { box-shadow: 0 0 0 2px var(--color-gray-950), 0 0 0 4px var(--color-gray-300); }
+/* One's own, at the second tap: the host terminals alone. */
+.sessions-orgs button.is-hosts[aria-pressed="true"] span { box-shadow: 0 0 0 2px var(--color-gray-950), 0 0 0 4px var(--color-sky-400); }
 
 /* The order anew. It has the blue of the page's values while the list is out of order. */
 .sessions-refresh { flex: none; width: 44px; height: 44px; display: grid; place-items: center; color: var(--color-gray-400); }
@@ -218,6 +220,10 @@
 .sessions-sheet .sc-zoom-btn { width: auto; height: 44px; border-radius: 11px; padding: 0 !important; }
 .sessions-sheet .sc-zoom-btn svg { width: 18px; height: 18px; stroke: none; }
 
+/* A card that a filter hides keeps its layout, so that it is back at once (display: none would lay it out anew). */
+.sc-card-list { position: relative; }
+.sc-card-list > .is-away { position: absolute; width: 100%; height: 0; overflow: hidden; visibility: hidden; content-visibility: hidden; }
+
 /* What the list leaves out. */
 .sessions-chips { display: flex; gap: 8px; margin: 4px 0 6px; overflow-x: auto; scrollbar-width: none; }
 .sessions-chips button { flex: none; height: 44px; margin: -6px 0; cursor: pointer; }
@@ -231,4 +237,4 @@
   .sessions-sheet { position: absolute; left: 0; right: auto; top: 46px; bottom: auto; width: 440px; max-height: calc(100dvh - 150px); padding: 6px 20px 20px; border: 1px solid var(--color-gray-700); border-radius: 20px; box-shadow: 0 18px 50px rgb(0 0 0 / .5); }
   .sessions-sheet-away { transform: translateY(-6px); }
 }
-@media (prefers-reduced-motion: reduce) { .sessions-sheet-moves, .sessions-orgs button, .sessions-refresh svg { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .sessions-sheet-moves, .sessions-refresh svg { transition: none !important; } }

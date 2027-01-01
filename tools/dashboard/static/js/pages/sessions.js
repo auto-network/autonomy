@@ -171,6 +171,11 @@
     return 'interactive';
   }
 
+  // Not every ended row says its type; a host terminal's name does.
+  function _isHostTerminal(s) {
+    return s.type === 'host' || s.session_type === 'host' || /^host-/.test(s.session_id || '');
+  }
+
   function _mapRecentRow(r) {
     var sessionId = r.tmux_session;
     if (!sessionId) return null;
@@ -915,6 +920,8 @@
       selectedOrg: localStorage.getItem('sessionsOrgFilter') || '',
       orgFilterList: [],
       orgFilterOpen: false,
+      // The person's own organization has a second step: its host terminals alone.
+      orgHosts: localStorage.getItem('sessionsOrgHosts') === '1',
 
       async _fetchOrgFilterList() {
         try {
@@ -929,8 +936,10 @@
               color: ident.color || '#4b5563',
               favicon: ident.favicon || null,
               initial: ident.initial || (slug ? slug[0].toUpperCase() : '?'),
+              personal: org.type === 'personal',
             };
-          }).filter(function(o) { return o.slug; });
+          }).filter(function(o) { return o.slug; })
+            .sort(function(a, b) { return b.personal - a.personal; });      // one's own first, the others as they came
         } catch (e) {
           console.warn('[sessionsPage] orgs fetch error', e);
           this.orgFilterList = [];
@@ -946,14 +955,26 @@
       pickOrgFilter(slug) {
         this.orgFilterOpen = false;
         slug = slug || '';
+        this._showHosts(false);
         if (slug === this.selectedOrg) return;
         this.selectedOrg = slug;
         localStorage.setItem('sessionsOrgFilter', slug);
       },
+      _showHosts(on) {
+        if (on === this.orgHosts) return;
+        this.orgHosts = on;
+        localStorage.setItem('sessionsOrgHosts', on ? '1' : '');
+      },
+      // A tap on a letter: its sessions, and all again. One's own has the host terminals between.
+      tapOrg(o) {
+        if (o.slug !== this.selectedOrg) this.pickOrgFilter(o.slug);
+        else if (o.personal && !this.orgHosts) this._showHosts(true);
+        else this.pickOrgFilter('');
+      },
 
       _matchesOrg(s) {
         if (!this.selectedOrg) return true;
-        return !!(s.org && s.org.slug === this.selectedOrg);
+        return !!(s.org && s.org.slug === this.selectedOrg) && (!this.orgHosts || _isHostTerminal(s));
       },
 
       // --- Machine filter (toolbar dropdown, between org + launch) ---
@@ -1200,11 +1221,12 @@
         arr.sort(function(a, b) { return (b.created_at || 0) - (a.created_at || 0); });
         return arr;
       },
+      isShown(s) {
+        return this._isListed(s) && this._isOfKind(s, this.kind);
+      },
       get activeInteractive() {
         var self = this;
-        return this.interactive.filter(function(s) {
-          return self._isListed(s) && self._isOfKind(s, self.kind);
-        });
+        return this.interactive.filter(function(s) { return self.isShown(s); });
       },
 
       _currentLaunchingSessionIds() {
@@ -1218,7 +1240,15 @@
       },
 
       get sortedInteractive() {
-        var arr = this.activeInteractive.slice();
+        return this._inOrder(this.activeInteractive.slice());
+      },
+      // The cards on the page. A filter hides cards and never takes them away:
+      // to build a hundred of them again takes half a second (.is-away).
+      get cards() {
+        var self = this;
+        return this._inOrder(this.interactive.filter(function(s) { return !self._isLaunching(s); }));
+      },
+      _inOrder(arr) {
         if (!this._activeOrderReady) return arr;
         var positions = {};
         for (var i = 0; i < this._activeOrder.length; i++) {
@@ -1425,6 +1455,15 @@
         return this._capAndSortRecent(windowed);
       },
 
+      // The ended sessions follow a moment later, so that a tap is answered first.
+      recentCards: [],
+      _recentCardsTimer: null,
+      showRecentCards(rows) {
+        var self = this;
+        clearTimeout(this._recentCardsTimer);
+        this._recentCardsTimer = setTimeout(function() { self.recentCards = rows; }, 50);
+      },
+
       _recentEpoch(value) {
         if (value == null || value === '') return 0;
         if (typeof value === 'number') return value > 1e12 ? value / 1000 : value;
@@ -1480,11 +1519,12 @@
           '1w': ' in the last week',
         }[this.recentSince] || '';
         var query = this.searchActive ? ' matching \u201c' + this.searchQuery + '\u201d' : '';
-        return 'No ' + chip + 'sessions' + query + org + since;
+        return 'No ' + chip + (this.orgHosts ? 'host terminals' : 'sessions') + query + org + since;
       },
 
       activeEmptyMessage() {
-        var none = this.kind === 'all' ? 'No active sessions' : 'No ' + this.kindLabel.toLowerCase() + ' sessions';
+        var what = this.orgHosts ? ' host terminals' : ' sessions';
+        var none = 'No ' + (this.kind === 'all' ? 'active' : this.kindLabel.toLowerCase()) + what;
         if (!this.searchActive) return none;
         return none + ' matching \u201c' + this.searchQuery + '\u201d';
       },

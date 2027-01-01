@@ -799,6 +799,47 @@ class TestTopRow:
             ab_eval(ORGS_BACK)
             ab_raw("set", "viewport", "1440", "900")
 
+    def test_ones_own_organization_has_three_taps_and_the_cards_stay(self, h):
+        """All of one's own, the host terminals alone, everything. A hidden card is the same card when it is back."""
+        look = """
+            var b = document.querySelector('[data-testid="org-filter-option-personal"]');
+            if (%s) b.click();
+            var cards = Array.from(document.querySelectorAll('[data-testid="active-sessions-section"] [data-testid="session-card"]'));
+            window.__cards = window.__cards || cards;
+            return new Promise(function (done) { Alpine.nextTick(function () { done({
+                shown: cards.filter(function (c) { return c.offsetHeight; }).map(function (c) { return c.dataset.sessionId; }).sort(),
+                same: cards.length === window.__cards.length && cards.every(function (c, i) { return c === window.__cards[i]; }),
+                pressed: b.getAttribute('aria-pressed'), name: b.getAttribute('aria-label'),
+                ring: getComputedStyle(b.querySelector('span')).boxShadow}); }); });
+        """
+        try:
+            ab_eval("""
+                var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+                window.__orgs = {list: d.orgFilterList, selected: d.selectedOrg};
+                window.__rows = d.interactive.map(function (s) { return [s, s.org, s.type, s.session_type]; });
+                d.orgFilterList = [{slug: 'personal', name: 'Rosa Vidal', color: '#7c3aed', initial: 'R', favicon: null, personal: true},
+                                   {slug: 'tools', name: 'Tool Library', color: '#3a86c8', initial: 'T', favicon: null, personal: false}];
+                d.pickOrgFilter('');
+                d.interactive.forEach(function (s, i) { s.org = {slug: i < 2 ? 'personal' : 'tools'}; s.type = i === 0 ? 'host' : 'container'; s.session_type = i === 0 ? 'host' : 'interactive'; });
+                return true;
+            """)
+            ab_eval_until("return !!document.querySelector('[data-testid=\"org-filter-option-personal\"]');", bool)
+            everything = ab_eval(look % "false")
+            own, hosts, again = (ab_eval(look % "true") for _ in range(3))
+            assert len(own["shown"]) == 2 and len(hosts["shown"]) == 1 and set(hosts["shown"]) < set(own["shown"]), (own, hosts)
+            assert again["shown"] == everything["shown"] and len(again["shown"]) > 2, again
+            assert [x["pressed"] for x in (own, hosts, again)] == ["true", "true", "false"]
+            assert hosts["name"] == "Rosa Vidal, host terminals" and own["name"] == again["name"] == "Rosa Vidal"
+            assert len({own["ring"], hosts["ring"], again["ring"]}) == 3, "Each step has a ring of its own"
+            assert own["same"] and hosts["same"] and again["same"], "A filter built the cards anew"
+        finally:
+            ab_eval("""
+                (window.__rows || []).forEach(function (r) { r[0].org = r[1]; r[0].type = r[2]; r[0].session_type = r[3]; });
+                delete window.__rows; delete window.__cards;
+                return true;
+            """)
+            ab_eval(ORGS_BACK)
+
     @pytest.mark.parametrize("width", [390, 1440])
     def test_the_sheet_opens_fits_and_closes(self, h, width):
         ab_raw("set", "viewport", str(width), "844")
@@ -939,7 +980,7 @@ class TestMachineFilter:
                 var opt = document.querySelector('[data-testid="machine-filter-option-SJC"]');
                 if (opt) opt.click();
                 var ids = Array.from(document.querySelectorAll('[data-testid="session-card"]'))
-                  .filter(function (c) { return c.offsetParent; })
+                  .filter(function (c) { return c.offsetHeight; })
                   .map(function (c) { return c.dataset.sessionId; });
                 return ids.length === 1 ? ids : null;
             """, lambda r: r is not None)
@@ -979,7 +1020,7 @@ class TestMachineFilter:
         try:
             shown = ab_eval_until("""
                 var ids = Array.from(document.querySelectorAll('[data-testid="session-card"]'))
-                  .filter(function (c) { return c.offsetParent; })
+                  .filter(function (c) { return c.offsetHeight; })
                   .map(function (c) { return c.dataset.sessionId; });
                 return ids.indexOf('auto-test-remote@sjc') === -1 ? null : ids;
             """, lambda r: r is not None)
