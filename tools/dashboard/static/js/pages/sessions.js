@@ -179,6 +179,8 @@
   function _mapRecentRow(r) {
     var sessionId = r.tmux_session;
     if (!sessionId) return null;
+    var machine = r.machine_pub || r.machine;
+    if (machine && !sessionId.includes('@')) sessionId += '@' + machine;
     var lastTs = r.last_activity_at || r.created_at || '';
     var label = r.title || '';
     if (r.session_type === 'librarian') {
@@ -203,6 +205,7 @@
       last_activity_at: r.last_activity_at || '',
       ended_at: r.ended_at || r.last_activity_at || '',
       tmux_session: sessionId,
+      machine: r.machine || null,
       nag_enabled: false,
       dispatch_nag_enabled: false,
       role: r.role || '',
@@ -1557,26 +1560,29 @@
         // ── Optimistic UI: move card from Recent → Active ──
         var recentIdx = _removeRecentHistoryRow(s);
 
-        // Placeholder key — will be replaced by real tmux_name from API
-        var placeholderKey = 'resume-' + s.id.slice(0, 8);
-        var store = window.getSessionStore(placeholderKey);
-        store.isLive = false;    // gray dot until monitor picks it up
-        store._resuming = true;  // bypass isLive filter in _updateFromStore
-        store.label = s.label || '';
-        // Map DAO session_type → store sessionType that appears in active grid
-        var typeMap = {dispatch: 'container', librarian: 'container', interactive: 'host'};
-        store.sessionType = typeMap[s.session_type] || 'container';
-        store.project = (s.project || '').replace(/^\[|\]$/g, '');
-        store.entries = [];
-        store.entryCount = 0;
-        store.contextTokens = 0;
-        store.startedAt = Date.now() / 1000;
+        // The owning machine publishes the resumed session through its registry.
+        var remote = s.session_id.includes('@');
+        var placeholderKey = remote ? null : 'resume-' + s.id.slice(0, 8);
+        var store = placeholderKey && window.getSessionStore(placeholderKey);
+        if (store) {
+          store.isLive = false;
+          store._resuming = true;
+          store.label = s.label || '';
+          var typeMap = {dispatch: 'container', librarian: 'container', interactive: 'host'};
+          store.sessionType = typeMap[s.session_type] || 'container';
+          store.project = (s.project || '').replace(/^\[|\]$/g, '');
+          store.entries = [];
+          store.entryCount = 0;
+          store.contextTokens = 0;
+          store.startedAt = Date.now() / 1000;
+        }
 
         try {
-          var res = await fetch('/api/session/resume', {
+          var url = remote ? '/api/session/' + encodeURIComponent(s.session_id) + '/resume' : '/api/session/resume';
+          var res = await fetch(url, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({source_id: s.id}),
+            body: JSON.stringify(remote ? {} : {source_id: s.id}),
           });
           if (!res.ok) {
             var err = await res.json().catch(function() { return {}; });
@@ -1588,7 +1594,7 @@
 
           // API returns real tmux_name — migrate store if different from placeholder
           var realKey = data.tmux_name || placeholderKey;
-          if (realKey !== placeholderKey) {
+          if (store && realKey !== placeholderKey) {
             var realStore = window.getSessionStore(realKey);
             realStore.isLive = false;
             realStore._resuming = true;
@@ -1604,11 +1610,8 @@
           this.resumeError[s.id] = e.message || 'Failed';
 
           // ── Rollback: remove from store, re-insert into recent ──
-          delete Alpine.store('sessions')[placeholderKey];
+          if (placeholderKey) delete Alpine.store('sessions')[placeholderKey];
           _restoreRecentHistoryRow(s, recentIdx);
-
-          var self = this;
-          setTimeout(function() { self.resumeError[s.id] = ''; }, 3000);
         }
       },
 
@@ -2734,11 +2737,7 @@
         var actions = [];
         var self = this;
 
-        if (s.machine && !s.is_live) {
-          // An ended session on another machine: resume and its worktree
-          // are not reachable from here yet (punch-list 6).
-          actions.push({ label: 'Open', handler: function() { self.navigate(s); } });
-        } else if (s.is_live) {
+        if (s.is_live) {
           // Live, here or on another machine: nag, restart and close are
           // @remote routes, so name@machine runs them where the session is.
           // ── Live session: nag toggle, nag presets, destructive close ──

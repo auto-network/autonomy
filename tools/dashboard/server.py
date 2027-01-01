@@ -15146,6 +15146,17 @@ async def _resume_session(request, body: dict):
                 meta = json.loads(src["metadata"])
             except Exception:
                 pass
+        if not file_path:
+            name = meta.get("tmux_session") or meta.get("session_id")
+            if isinstance(name, str) and name and api_auth.require_global_api_authority(request) is None:
+                found = await session_address.locate(name)
+                elsewhere = [place.machine or place.machine_pub[:12] for place in found.places if not place.here]
+                if len(elsewhere) == 1 and len(found.places) == 1:
+                    return JSONResponse(
+                        {"error": f"This session is on {elsewhere[0]}. Open it there to resume."},
+                        status_code=409,
+                    )
+            return JSONResponse({"error": "This computer has no transcript to resume this session from."}, status_code=409)
         session_uuid = meta.get("session_uuid", "")
 
     # ── Validate required fields ──

@@ -137,9 +137,14 @@ describe('remote card actions', () => {
       '/api/session/auto-9%40sjc-2/restart', '/api/terminal/auto-9%40sjc-2/kill']);
   });
 
-  it('offer only Open for an ended remote session (resume is not remote yet)', () => {
+  it('offer only Open when an ended remote session has no transcript', () => {
     const r = sheet({ session_id: 'auto-9@sjc-2', is_live: false, machine: 'sjc-2' });
     assert.deepEqual(r.labels, ['Open']);
+  });
+
+  it('offer Resume for an ended remote session with a transcript', () => {
+    const r = sheet({ session_id: 'auto-9@sjc-2', is_live: false, machine: 'sjc-2', resumable: true });
+    assert.deepEqual(r.labels, ['Open', 'Resume']);
   });
 
   it('keep nag and restart for a local session', () => {
@@ -158,11 +163,10 @@ describe('templates', () => {
     assert.doesNotMatch(card, /sc-machine-dot/);
     assert.doesNotMatch(card, /is-unreachable/);
     // The worktree link renders for any session: a remote session's rows
-    // come from its own machine (sessionWorktreeRows). Resume and retry on
-    // the card stay local-only (the Recent list resumes by source id).
+    // come from its own machine (sessionWorktreeRows). Retry stays local-only.
     assert.match(card, /x-show="typeof hasWorkspaceChanges/);
     assert.doesNotMatch(card, /!s\.machine && typeof hasWorkspaceChanges/);
-    assert.equal((card.match(/x-if="!s\.machine && !s\.is_live && s\.resumable/g) || []).length, 2);
+    assert.equal((card.match(/x-if="!s\.is_live && s\.resumable/g) || []).length, 2);
     assert.match(card, /x-if="!s\.machine && window\.Autonomy && window\.Autonomy\.lifecycle && window\.Autonomy\.lifecycle\.inlineAction/);
   });
 

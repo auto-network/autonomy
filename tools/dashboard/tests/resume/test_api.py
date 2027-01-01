@@ -68,6 +68,25 @@ class TestResumeWithSourceId:
         assert resp.status_code == 409
         assert "outside the node" in resp.json()["error"]
 
+    def test_replica_without_file_path_names_owning_machine(self, test_client, resume_env, monkeypatch):
+        from tools.dashboard import session_address
+
+        source_id = resume_env["container_source_id"]
+        source = resume_env["sources_by_id"][source_id]
+        monkeypatch.setitem(source, "file_path", None)
+        monkeypatch.setitem(source["metadata"], "tmux_session", "auto-remote")
+
+        async def locate(name):
+            assert name == "auto-remote"
+            return session_address.Found(name, [
+                session_address.Place(name=name, project="fixture-org", live=False, machine="SJC"),
+            ])
+
+        monkeypatch.setattr(session_address, "locate", locate)
+        response = test_client.post("/api/session/resume", json={"source_id": source_id})
+        assert response.status_code == 409
+        assert response.json()["error"] == "This session is on SJC. Open it there to resume."
+
     def test_missing_jsonl_returns_404(self, test_client, resume_env):
         resp = test_client.post(
             "/api/session/resume",

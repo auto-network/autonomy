@@ -137,7 +137,7 @@
       <!-- Resume pill (design d2250266): dead-resumable rows get the
            compact top-right action, out of the metadata row. Hidden once
            the resume succeeded (the Live chip takes over). -->
-      <template x-if="!s.machine && !s.is_live && s.resumable && typeof resumeSession === 'function' && !(resumed && resumed[s.id])">
+      <template x-if="!s.is_live && s.resumable && typeof resumeSession === 'function' && !(resumed && resumed[s.id])">
         <button class="sc-resume-pill"
                 @click.prevent.stop="resumeSession(s, $event)"
                 x-text="(typeof resuming !== 'undefined' && resuming[s.id]) ? 'Resuming…' : 'Resume'"
@@ -165,8 +165,7 @@
       </template>
       <span x-show="!s.is_live && resumed && resumed[s.id]" x-cloak
             class="px-3 py-1 bg-green-900 text-green-300 text-sm rounded ml-auto flex-shrink-0">Live &#9679;</span>
-      <span x-show="!s.is_live && resumeError && resumeError[s.id]" x-cloak
-            class="px-3 py-1 bg-red-900 text-red-300 text-sm rounded ml-auto flex-shrink-0" x-text="resumeError[s.id]"></span>
+
     </div>
 
     <!-- Stats row: dot + bell + type badge + role badge + T3 + merged org/actions -->
@@ -275,7 +274,7 @@
       <!-- Resume pill (design d2250266): dead-resumable rows get the
            compact top-right action, out of the metadata row. Hidden once
            the resume succeeded (the Live chip takes over). -->
-      <template x-if="!s.machine && !s.is_live && s.resumable && typeof resumeSession === 'function' && !(resumed && resumed[s.id])">
+      <template x-if="!s.is_live && s.resumable && typeof resumeSession === 'function' && !(resumed && resumed[s.id])">
         <button class="sc-resume-pill"
                 @click.prevent.stop="resumeSession(s, $event)"
                 x-text="(typeof resuming !== 'undefined' && resuming[s.id]) ? 'Resuming…' : 'Resume'"
@@ -303,8 +302,7 @@
       </template>
       <span x-show="!s.is_live && resumed && resumed[s.id]" x-cloak
             class="px-3 py-1 bg-green-900 text-green-300 text-sm rounded ml-auto flex-shrink-0">Live &#9679;</span>
-      <span x-show="!s.is_live && resumeError && resumeError[s.id]" x-cloak
-            class="px-3 py-1 bg-red-900 text-red-300 text-sm rounded ml-auto flex-shrink-0" x-text="resumeError[s.id]"></span>
+
     </div>
 
     <!-- When-line (design d2250266): ended cards carry their time range
@@ -343,6 +341,11 @@
               data-testid="librarian-bead-title"></span>
       </template>
     </div>
+
+    <div x-show="!s.is_live && resumeError && resumeError[s.id]" x-cloak
+         role="alert" data-testid="sc-resume-error"
+         class="px-3 py-1 bg-red-900 text-red-300 text-sm rounded"
+         style="white-space:normal;min-width:0;overflow-wrap:anywhere" x-text="resumeError[s.id]"></div>
 
     <!-- Lifecycle strip — auto-ja51w C5 DROPS the 4-segment track + 4-lane
          caption row. By the operator's decision, after an

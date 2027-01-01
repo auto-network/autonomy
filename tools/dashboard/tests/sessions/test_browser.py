@@ -1158,6 +1158,64 @@ class TestCardActionsTapTarget:
 class TestRecentSessions:
     """Recent sessions section shows historical sessions."""
 
+    def test_remote_resume_shows_the_full_refusal_until_retry(self, h):
+        fixture = sessions_page_fixture()
+        fixture["recent_sessions"] = [{
+            "id": "remote-resumable",
+            "type": "session",
+            "title": "Remote history",
+            "tmux_session": "auto-remote@SJC",
+            "machine": "SJC",
+            "project": "[autonomy]",
+            "resumable": True,
+            "last_activity_at": _iso_inline(minutes_ago=1),
+        }]
+        h.set_fixture(fixture)
+        try:
+            h.open_sessions_page()
+            ab_raw("set", "viewport", "390", "844")
+            assert ab_eval_until(
+                """return [...document.querySelectorAll('[data-testid="recent-session-row"] [data-testid="sc-resume-pill"]')]
+                    .some(button => button.getClientRects().length);""", bool)
+            assert ab_eval("""
+                const fetchBefore = window.fetch;
+                window.resumeAttempts = [];
+                window.remoteRefusal = "Couldn’t fetch the code. Git: Could not read from remote repository. Check the repository address and try again.";
+                window.fetch = (url, options) => {
+                  if (!url.startsWith('/api/session/') || !url.endsWith('/resume')) return fetchBefore(url, options);
+                  window.resumeAttempts.push([url, options.method]);
+                  return Promise.resolve(new Response(JSON.stringify({error: window.remoteRefusal}), {status: 409}));
+                };
+                [...document.querySelectorAll('[data-testid="recent-session-row"] [data-testid="sc-resume-pill"]')].find(button => button.getClientRects().length).click();
+                return true;
+            """)
+            measure = """
+                const error = document.querySelector('[data-testid="recent-session-row"] [data-testid="sc-resume-error"]');
+                if (!error || error.textContent !== window.remoteRefusal) return null;
+                const rect = error.getBoundingClientRect();
+                return {attempts: window.resumeAttempts, fits: rect.width > 0
+                    && rect.left >= 0 && rect.right <= innerWidth
+                    && error.scrollWidth <= error.clientWidth && error.scrollHeight <= error.clientHeight};
+            """
+            result = ab_eval_until(measure, bool)
+            assert result == {
+                "attempts": [["/api/session/auto-remote%40SJC/resume", "POST"]], "fits": True,
+            }, ab_eval("""
+                return {attempts: window.resumeAttempts, errors: [...document.querySelectorAll('[data-testid="sc-resume-error"]')]
+                    .map(error => error.textContent), recent: document.querySelector('[data-testid="recent-sessions-section"]').innerText};
+            """)
+            time.sleep(3.2)
+            assert ab_eval(measure)["fits"]
+            assert ab_eval("""
+                document.querySelector('[data-testid="recent-session-row"] [data-testid="sc-resume-error"]').scrollIntoView({block: 'center'});
+                return innerWidth === 390 && innerHeight === 844;
+            """)
+            ab_raw("screenshot", "/workspace/output/recent-remote-resume.png")
+        finally:
+            h.set_fixture(sessions_page_fixture())
+            ab_raw("set", "viewport", "1440", "900")
+            h.open_sessions_page()
+
     def test_heading_visible(self, h):
         text = h.visible_text()
         assert "Recent Sessions" in text
