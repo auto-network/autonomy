@@ -220,6 +220,15 @@
 .sessions-sheet .sc-zoom-btn { width: auto; height: 44px; border-radius: 11px; padding: 0 !important; }
 .sessions-sheet .sc-zoom-btn svg { width: 18px; height: 18px; stroke: none; }
 
+/* The listed sessions together: four small numbers, close under the heading. */
+.sessions-totals { display: flex; justify-content: space-evenly; height: 18px; margin: -4px 0 9px; white-space: nowrap; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--color-gray-100); }
+.sessions-totals span { display: inline-flex; align-items: center; }
+.sessions-totals svg { flex: none; width: 16px; height: 16px; margin-right: 6px; fill: currentColor; color: var(--color-gray-400); }
+.sessions-totals i { display: inline-flex; align-items: baseline; font-style: normal; line-height: 18px; }
+.sessions-totals b { font-weight: 600; }
+.sessions-totals small { margin-left: 3px; font-size: 11.5px; line-height: 1; color: var(--color-gray-400); }
+@media (min-width: 768px) { .sessions-totals { justify-content: flex-start; gap: 34px; } }
+
 /* A card that a filter hides keeps its layout, so that it is back at once (display: none would lay it out anew). */
 .sc-card-list { position: relative; }
 .sc-card-list > .is-away { position: absolute; width: 100%; height: 0; overflow: hidden; visibility: hidden; content-visibility: hidden; }

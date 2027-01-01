@@ -545,6 +545,24 @@
         if (n >= 1e3) return (n / 1e3).toFixed(0) + 'KB';
         return n + 'B';
       },
+      // The listed sessions together: how many, and what they use now. A
+      // computer that reports nothing adds nothing; with no report at all, a dash.
+      // The page shows shownTotals, so that a tap adds everything up once.
+      shownTotals: {sessions: {}, cpu: {}, ram: {}, disk: {}},
+      get totals() {
+        var self = this, cpu = null, ram = null, disk = null, listed = this.activeInteractive;
+        listed.forEach(function(s) {
+          var r = self.resourceFor(s);
+          if (!r) return;
+          if (r.cpu_pct != null) cpu += r.cpu_pct / 100;
+          if (r.mem_bytes != null) ram += r.mem_bytes;
+          if (r.disk && r.disk.total != null) disk += r.disk.total;
+        });
+        function of(n, unit) { return {n: n, unit: unit, text: n + (unit ? ' ' + unit : '')}; }
+        function short(n) { return n < 9.95 ? n.toFixed(1) : String(Math.round(n)); }
+        function bytes(n) { return n == null ? of('\u2014', '') : n >= 999.5e9 ? of(short(n / 1e12), 'TB') : of(short(n / 1e9), 'GB'); }
+        return {sessions: of(String(listed.length), ''), cpu: cpu == null ? of('\u2014', '') : of(short(cpu), 'cores'), ram: bytes(ram), disk: bytes(disk)};
+      },
       cpuStr(s) {
         var r = this.resourceFor(s);
         return (r && r.cpu_pct != null) ? r.cpu_pct.toFixed(r.cpu_pct >= 10 ? 0 : 1) + '%' : '—';
