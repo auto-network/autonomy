@@ -102,3 +102,13 @@ into graph notes, never mount all of `~/.config/hcloud` into a container
   The complete config is now authored and reproducible; do not reintroduce a
   live-host capture as a deployment input.
 - Validation + full-site teardown, mirroring an earlier script set of ours.
+
+## Local registry recovery exercise
+
+Run `tools/network/estate/rebuild-local` to install the exercise dependencies
+on a clean Ubuntu base and run the recovery steps in a network-disabled
+container. The exercise creates a synthetic backup, restores it twice, and
+checks that a damaged copy is refused. It times database, link, relay,
+DNS, test TLS and loopback TURN checks. A production drill is needed to
+verify off-site backup access, the dashboard application, released pages
+and public network configuration.
