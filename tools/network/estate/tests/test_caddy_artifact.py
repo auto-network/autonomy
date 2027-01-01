@@ -30,7 +30,7 @@ def test_complete_caddyfile_has_exact_current_routes():
     ]
     for _address, body in blocks[:-1]:
         directives = [line.strip() for line in body.splitlines() if line.strip()]
-        assert directives == ["import registry_edge"]
+        assert directives == ["import not_listed", "import registry_edge"]
     edge = text[text.index("(registry_edge) {"):text.index("# registry.auto.network: automatic")]
     assert "reverse_proxy 127.0.0.1:8477" in edge
     assert text.count("reverse_proxy") == 1
@@ -59,7 +59,7 @@ def test_the_apex_serves_three_pages_and_leaves_the_rest_to_the_registry():
 
 def test_the_front_page_and_its_files_need_no_restart_and_reach_nowhere():
     text = CADDYFILE.read_text(encoding="utf-8")
-    home = text[text.index("\t@home {"):text.index("\t@asset {")]
+    home = text[text.index("\t@home {"):text.index("\t@plain {")]
     assert "path /\n" in home and "try_files /home.html" in home
     policy = re.search(r'Content-Security-Policy "([^"]*)"', home).group(1)
     assert policy.startswith("default-src 'none'; ") and "form-action 'none'" in policy
@@ -176,3 +176,25 @@ def test_what_is_not_in_use_yet_takes_no_new_entries_and_a_registration_is_small
         assert paths[name] == [path for each in wanted for path in (each, each + "/")]
     assert '\trespond @notyet "not in use yet" 503\n' in edge
     assert "\trequest_body @registration {\n\t\tmax_size 64KB\n\t}\n" in edge
+
+
+def test_search_engines_list_the_public_pages_and_nothing_else():
+    """Shared links, the API and the second names say so in a header, which a
+    crawler reads only where robots.txt lets it in."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    edge = text[text.index("(registry_edge) {"):text.index("(not_listed) {")]
+    unlisted = re.search(r"@unlisted path (.*)", edge).group(1).split()
+    assert {"/l/*", "/v1/*", "/network/join"} <= set(unlisted)
+    assert not {"/", "/install", "/install/*", "/network/*"} & set(unlisted)
+    assert 'header @unlisted X-Robots-Tag "noindex, nofollow"' in edge
+    assert '(not_listed) {\n\theader X-Robots-Tag "noindex, nofollow"\n}' in text
+    apex = text[text.index("\nauto.network {"):]
+    assert "not_listed" not in apex
+
+
+def test_the_files_for_assistants_and_crawlers_are_served_once_they_are_there():
+    text = CADDYFILE.read_text(encoding="utf-8")
+    plain = text[text.index("\t@plain {"):text.index("\t@asset {")]
+    assert "path /llms.txt /robots.txt\n" in plain and "file {\n\t\t\troot /srv/autonomy-pages" in plain
+    home = text[text.index("\t@home {"):text.index("\t@plain {")]
+    assert """Link `</llms.txt>; rel="describedby"; type="text/markdown"`""" in home

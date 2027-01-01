@@ -51,6 +51,11 @@
 		path /v1/listings /v1/listings/ /v1/attestations /v1/attestations/ /v1/orgs/*/topics/*/witness /v1/orgs/*/topics/*/witness/
 	}
 	respond @notyet "not in use yet" 503
+	# Shared links, the API and the invitation page stay out of search. A header
+	# and not robots.txt: a crawler that may not fetch a page never reads that it
+	# isn't to be listed.
+	@unlisted path /l/* /v1/* /t/* /healthz /healthz/* /versionz /network/join
+	header @unlisted X-Robots-Tag "noindex, nofollow"
 	reverse_proxy 127.0.0.1:8477 {
 		# A reload cuts every open connection unless told otherwise. They live
 		# on until the registry or the other side ends them: who is revoked or
@@ -63,18 +68,27 @@
 	}
 }
 
+# The same pages answer under these names as under auto.network; only that one
+# is listed by search engines.
+(not_listed) {
+	header X-Robots-Tag "noindex, nofollow"
+}
+
 # registry.auto.network: automatic HTTPS (Let's Encrypt) -> loopback registry.
 registry.auto.network {
+	import not_listed
 	import registry_edge
 }
 
 # Raw-IP HTTP access for pre-DNS / off-tailnet reachability testing.
 {$AUTONOMY_BIND_IP}:80 {
+	import not_listed
 	import registry_edge
 }
 
 # relay.auto.network: public share hostname -> same loopback registry.
 relay.auto.network {
+	import not_listed
 	import registry_edge
 }
 
@@ -99,9 +113,27 @@ auto.network {
 		root * /srv/autonomy-pages
 		rewrite * /home.html
 		header {
+			# For assistants, unseen on the page: where their own page is.
+			Link `</llms.txt>; rel="describedby"; type="text/markdown"`
 			Cache-Control "public, max-age=300"
 			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 			Referrer-Policy no-referrer
+			X-Content-Type-Options nosniff
+		}
+		file_server
+	}
+	# For assistants and for crawlers, once the file lies there.
+	@plain {
+		path /llms.txt /robots.txt
+		file {
+			root /srv/autonomy-pages
+		}
+	}
+	handle @plain {
+		root * /srv/autonomy-pages
+		header {
+			Cache-Control "public, max-age=300"
+			Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
 			X-Content-Type-Options nosniff
 		}
 		file_server
