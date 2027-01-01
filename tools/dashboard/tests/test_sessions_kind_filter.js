@@ -59,3 +59,24 @@ test('an empty list names the kind', () => {
   page.showKind('idle');
   assert.equal(page.activeEmptyMessage(), 'No idle sessions');
 });
+
+test('Closing is there only while a session is marked, and an active one is not closing', () => {
+  const { page, ids } = setup();
+  assert.ok(!Array.from(page.kindOptions, (o) => o.k).includes('closing'));
+  page.interactive.find((s) => s.session_id === 'thinks').close_after = '2027-01-03T12:00:00Z';
+  assert.ok(!Array.from(page.kindOptions, (o) => o.k).includes('closing'), 'it is active');
+  page.interactive.find((s) => s.session_id === 'never').close_after = '2027-01-03T12:00:00Z';
+  assert.ok(Array.from(page.kindOptions, (o) => o.k).includes('closing'));
+  page.showKind('closing');
+  assert.deepEqual(ids(), ['never']);
+  assert.equal(page.kindCount('closing'), 1);
+});
+
+test('each choice says how many it would list, under the other filters', () => {
+  const { page } = setup();
+  const counts = () => Object.fromEntries(Array.from(page.kindOptions, (o) => [o.k, page.kindCount(o.k)]));
+  assert.deepEqual(counts(), { all: 5, active: 2, working: 3, idle: 2 });
+  page.interactive[0].org = { slug: 'tools' };
+  page.selectedOrg = 'tools';
+  assert.deepEqual(counts(), { all: 1, active: 1, working: 1, idle: 0 });
+});

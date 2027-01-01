@@ -963,7 +963,6 @@
       // machine has gone quiet falls back to All rather than showing an
       // empty list. Not persisted: it is a view of what is running now.
       selectedMachine: '',
-      machineAllIcon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"></rect><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"></rect><path d="M5 4.75h.01M5 11.25h.01"></path></svg>',
 
       get machineFilterList() {
         var counts = {}, keys = [];
@@ -1105,12 +1104,43 @@
       // The kinds the button beside the sort can list alone. Active: its model works
       // now, as the pulsing dot of its card says. Working: also what was active in the
       // last 15 minutes. Idle: every other one.
-      kindOptions: [
-        {k: 'all',     l: 'All'},
-        {k: 'active',  l: 'Active'},
-        {k: 'working', l: 'Working'},
-        {k: 'idle',    l: 'Idle'},
-      ],
+      // Closing: marked to be closed (close_after, set by the review of sessions,
+      // graph://5456cc84-58d). The choice is there only while a session is marked.
+      get kindOptions() {
+        var self = this;
+        return [
+          {k: 'all',     l: 'All'},
+          {k: 'active',  l: 'Active'},
+          {k: 'working', l: 'Working'},
+          {k: 'idle',    l: 'Idle'},
+          {k: 'closing', l: 'Closing'},
+        ].filter(function(o) {
+          return o.k !== 'closing' || self.kind === 'closing' || self.interactive.some(function(s) { return self._isOfKind(s, 'closing'); });
+        });
+      },
+      // How many a choice would list, with the other filters as they are.
+      kindCount(kind) {
+        var self = this;
+        return this.interactive.filter(function(s) { return self._isListed(s) && self._isOfKind(s, kind); }).length;
+      },
+      // The sheet behind the word Sessions.
+      viewOpen: false,
+      // Organizations that lie outside the row, to the left and to the right.
+      orgsMore: {left: false, right: false},
+      orgsEdges() {
+        var row = this.$refs.orgs;
+        if (!row) return;
+        var left = row.scrollLeft > 2, right = row.scrollLeft + row.clientWidth < row.scrollWidth - 2;
+        if (left !== this.orgsMore.left || right !== this.orgsMore.right) this.orgsMore = {left: left, right: right};
+      },
+      // A remembered organization that is not in the row any more would filter unseen.
+      get lostOrg() {
+        return this.selectedOrg && !this.loading && !this.orgFilterPicked ? this.selectedOrg : '';
+      },
+      get machineName() {
+        var m = this.effectiveMachine;
+        return m ? this.machineFilterList.find(function(o) { return o.slug === m; }).name : '';
+      },
       kind: _shownKind,
       kindNow: Date.now() / 1000,
       get kindLabel() {
@@ -1121,12 +1151,17 @@
         this.kind = _shownKind = kind;
         this.kindNow = Date.now() / 1000;
       },
-      _matchesKind(s) {
-        if (this.kind === 'all') return true;
+      _isOfKind(s, kind) {
+        if (kind === 'all') return true;
         var active = !!s.is_live && (s.attention || s.activity_state || 'idle') !== 'idle';
-        if (this.kind === 'active') return active;
+        if (kind === 'active') return active;
+        if (kind === 'closing') return !!s.close_after && !active;
         var working = active || this.kindNow - (s.last_activity || 0) <= WORKING_SECONDS;
-        return this.kind === 'working' ? working : !working;
+        return kind === 'working' ? working : !working;
+      },
+      // By every filter but the kind.
+      _isListed(s) {
+        return !this._isLaunching(s) && this._matchesOrg(s) && this._matchesMachine(s) && this._matchesSearch(s);
       },
       _activeOrder: [],
       _activeOrderReady: false,
@@ -1165,7 +1200,7 @@
       get activeInteractive() {
         var self = this;
         return this.interactive.filter(function(s) {
-          return !self._isLaunching(s) && self._matchesOrg(s) && self._matchesMachine(s) && self._matchesSearch(s) && self._matchesKind(s);
+          return self._isListed(s) && self._isOfKind(s, self.kind);
         });
       },
 
@@ -1216,7 +1251,7 @@
         }
       },
 
-      refreshActiveOrder() {
+      _orderNow() {
         var self = this;
         var arr = this.interactive.filter(function(s) { return !self._isLaunching(s); });
         var prior = {};
@@ -1236,10 +1271,32 @@
           }
           return (b.created_at || 0) - (a.created_at || 0);
         });
-        this._activeOrder = arr.map(function(s) { return s.session_id; });
+        return arr.map(function(s) { return s.session_id; });
+      },
+
+      refreshActiveOrder() {
+        this._activeOrder = this._orderNow();
         this._launchingSessionIds = this._currentLaunchingSessionIds();
         this._activeOrderReady = true;
-        if (arr.length > 0) this._activeOrderNeedsInitialData = false;
+        if (this._activeOrder.length > 0) this._activeOrderNeedsInitialData = false;
+      },
+
+      // The list never moves by itself. This says that it would.
+      get orderStale() {
+        if (!this._activeOrderReady) return false;
+        var now = this._orderNow(), shown = this._activeOrder;
+        return now.some(function(id, i) { return id !== shown[i]; });
+      },
+      sortAnew() {
+        this._updateFromStore();
+        this.refreshActiveOrder();
+      },
+      // The chosen sort again turns it around; another one begins at its top.
+      pickActiveSort(key) {
+        if (key === this.activeSort) { this.toggleActiveSortDirection(); return; }
+        this.activeSortDirection = 'desc';
+        localStorage.setItem('sessionsActiveSortDirection', 'desc');
+        this.activeSort = key;
       },
 
       _reconcileActiveOrder() {
@@ -2399,6 +2456,7 @@
             nag_message: s.nagMessage || '',
             dispatch_nag_enabled: s.dispatchNagEnabled || false,
             activity_state: s.activityState || 'idle',
+            close_after: s.closeAfter || null,
             org: s.org || null,
             // Live sessions are not "resumable" in the same sense as
             // dead-and-ingested sessions; they are already alive. The

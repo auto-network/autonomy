@@ -681,8 +681,8 @@ class TestStableActiveOrdering:
         assert descending[-1] == "auto-test-epsilon", "A session with no input should be oldest"
 
         ascending = ab_eval("""
-            var button = document.querySelector('[data-testid="active-sort-direction"]');
-            button.click();
+            // The chosen sort again turns it around.
+            document.querySelector('[data-testid="active-sort-option-recentInput"]').click();
             var root = document.querySelector('[x-data="sessionsPage()"]');
             var d = root._x_dataStack[0];
             return {
@@ -704,191 +704,119 @@ class TestStableActiveOrdering:
             return true;
         """)
 
-    def test_recent_input_is_available_in_sort_menu(self, h):
-        ab_eval("""
-            document.querySelector('[data-testid="active-sort-toggle"]').click();
-            return true;
-        """)
-        time.sleep(0.2)
+    def test_the_sheet_offers_every_sort(self, h):
         options = ab_eval("""
-            var menu = document.querySelector('[data-testid="active-sort-toggle-menu"]');
-            return Array.from(menu.querySelectorAll('.sort-option'))
+            return Array.from(document.querySelectorAll('[data-testid="active-sort-choices"] button'))
               .map(function(o) { return o.textContent.trim(); });
         """)
-        assert any("Recent Input" in option for option in options)
-        ab_eval("""
-            document.querySelector('[data-testid="active-sort-toggle"]').click();
-            return true;
-        """)
+        assert options == ["Recent Activity", "Recent Input", "Longest Idle", "Most Turns", "Most Context"]
 
 
-class TestMobileToolbarLayout:
-    def test_long_org_name_cannot_wrap_launch_control(self, h):
-        ab_raw("set", "viewport", "320", "900")
-        compact_state = ab_eval_until("""
-            var toolbar = document.querySelector('[data-testid="sessions-page-toolbar"]');
-            var zoom = toolbar.querySelector('.sc-zoom-bar');
-            var org = toolbar.querySelector('[data-testid="org-filter"]');
-            var launch = toolbar.querySelector('[data-testid="session-launch-dropdown"]');
-            var machine = toolbar.querySelector('[data-testid="machine-filter"]');
-            var zr = zoom.getBoundingClientRect();
-            var or = org.getBoundingClientRect();
-            var lr = launch.getBoundingClientRect();
-            var mr = machine.getBoundingClientRect();
-            // Org + machine pickers are one pair, centered between zoom and create.
-            return {
-              orgWidth: or.width,
-              orgHeight: or.height,
-              launchHeight: lr.height,
-              zoomHeight: zr.height,
-              machineWidth: mr.width,
-              sameRow: Math.abs((mr.top + mr.bottom) / 2 - (or.top + or.bottom) / 2) <= 1,
-              centered: Math.abs((or.left + mr.right) / 2 - (zr.right + lr.left) / 2),
-            };
-        """, lambda r: r["centered"] <= 1
-                and abs(r["orgHeight"] - r["launchHeight"]) <= 1)
-        assert compact_state["orgWidth"] < 150, (
-            "The picker was given a fixed mobile width instead of fitting the selected organization"
-        )
-        assert compact_state["centered"] <= 1, "The picker pair was not centered between zoom and create"
-        assert compact_state["sameRow"], "The machine picker left the toolbar row"
-        assert compact_state["machineWidth"] <= 36, "The machine picker is not icon-only on mobile"
-        assert abs(compact_state["orgHeight"] - compact_state["launchHeight"]) <= 1, (
-            "The create button was taller than the organization picker"
-        )
-        assert compact_state["zoomHeight"] <= compact_state["orgHeight"], (
-            "Zoom controls should not be taller than the primary toolbar controls"
-        )
-        ready = ab_eval("""
-            var root = document.querySelector('[x-data="sessionsPage()"]');
-            var d = root && root._x_dataStack && root._x_dataStack[0];
-            if (!d) return null;
-            window.__toolbarOrgState = {list: d.orgFilterList, selected: d.selectedOrg};
-            d.orgFilterList = [{
-              slug:'dynamic-benchmarking',
-              name:'Dynamic Benchmarking Organization With A Very Long Name',
-              color:'#10b981', initial:'D', favicon:null,
-            }];
-            d.selectedOrg = 'dynamic-benchmarking';
-            return true;
-        """)
-        assert ready
-        time.sleep(0.2)
-        state = ab_eval("""
-            var toolbar = document.querySelector('[data-testid="sessions-page-toolbar"]');
-            var launch = document.querySelector('[data-testid="session-launch-dropdown"]');
-            var actions = toolbar.querySelector('.sessions-toolbar-actions');
-            var page = toolbar.parentElement;
-            var content = document.getElementById('content');
-            // The filter is the shared x-org-picker (4c627dd8): its label.
-            var value = document.querySelector('.sessions-org-filter .org-picker-label');
-            var tr = toolbar.getBoundingClientRect();
-            var lr = launch.getBoundingClientRect();
-            var ar = actions.getBoundingClientRect();
-            var pr = page.getBoundingClientRect();
-            var cr = content.getBoundingClientRect();
-            return {
-              sameRow: lr.top >= tr.top && lr.bottom <= tr.bottom + 1,
-              launchRight: lr.right,
-              viewport: window.innerWidth,
-              launchRightGap: window.innerWidth - lr.right,
-              toolbarLeft: tr.left,
-              toolbarRight: tr.right,
-              actionsLeft: ar.left,
-              actionsRight: ar.right,
-              pageLeft: pr.left,
-              pageRight: pr.right,
-              contentLeft: cr.left,
-              contentRight: cr.right,
-              truncated: value.scrollWidth > value.clientWidth,
-            };
-        """)
-        assert state["sameRow"], "Create-workspace control wrapped below the toolbar"
-        assert state["launchRight"] <= state["viewport"]
-        assert state["launchRightGap"] <= 28, (
-            "launch=%s toolbar=%s..%s actions=%s..%s page=%s..%s content=%s..%s" % (
-                state["launchRight"], state["toolbarLeft"], state["toolbarRight"],
-                state["actionsLeft"], state["actionsRight"],
-                state["pageLeft"], state["pageRight"],
-                state["contentLeft"], state["contentRight"],
-            )
-        )
-        assert state["truncated"], "Long organization name was not ellipsized"
-
-        ab_eval("""
-            var root = document.querySelector('[data-testid="session-launch-dropdown"]');
-            root.querySelector('button').click();
-            return true;
-        """)
-        time.sleep(0.2)
-        menu = ab_eval("""
-            var root = document.querySelector('[data-testid="session-launch-dropdown"]');
-            var panel = root.querySelector('[x-show="open"]');
-            var r = panel.getBoundingClientRect();
-            return {left:r.left, right:r.right, width:r.width, viewport:window.innerWidth};
-        """)
-        assert menu["width"] > 0, "Create-workspace menu did not open"
-        assert menu["left"] >= 0 and menu["right"] <= menu["viewport"]
-
-        ab_eval("""
-            var launch = document.querySelector('[data-testid="session-launch-dropdown"]');
-            launch.querySelector('button').click();
-            var root = document.querySelector('[x-data="sessionsPage()"]');
-            var d = root._x_dataStack[0];
-            d.orgFilterList = window.__toolbarOrgState.list;
-            d.selectedOrg = window.__toolbarOrgState.selected;
-            delete window.__toolbarOrgState;
-            return true;
-        """)
-        ab_raw("set", "viewport", "430", "900")
+ORGS = """
+    var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+    window.__orgs = window.__orgs || {list: d.orgFilterList, selected: d.selectedOrg};
+    d.orgFilterList = Array.from({length: %d}, function (_, i) {
+      return {slug: 'org-' + i, name: 'Organization ' + i, color: '#10b981', initial: String(i), favicon: null}; });
+    d.selectedOrg = '';
+    return true;
+"""
+ORGS_BACK = """
+    var d = document.querySelector('[x-data="sessionsPage()"]')._x_dataStack[0];
+    if (window.__orgs) { d.orgFilterList = window.__orgs.list; d.pickOrgFilter(''); d.selectedOrg = window.__orgs.selected; delete window.__orgs; }
+    d.viewOpen = false; d.showKind('all');
+    return true;
+"""
 
 
-class TestDesktopToolbarLayout:
-    def test_actions_follow_zoom_control_without_consuming_page_width(self, h):
-        ab_raw("set", "viewport", "1440", "900")
-        layout = ab_eval_until("""
-            var toolbar = document.querySelector('[data-testid="sessions-page-toolbar"]');
-            var zoom = toolbar && toolbar.querySelector('.sc-zoom-bar');
-            var org = toolbar && toolbar.querySelector('[data-testid="org-filter"]');
-            var launch = toolbar && toolbar.querySelector('[data-testid="session-launch-dropdown"]');
-            var machine = toolbar && toolbar.querySelector('[data-testid="machine-filter"]');
-            var actions = toolbar && toolbar.querySelector('.sessions-toolbar-actions');
-            if (!zoom || !org || !machine || !launch || !actions) return null;
-            var zr = zoom.getBoundingClientRect();
-            var or = org.getBoundingClientRect();
-            var mr = machine.getBoundingClientRect();
-            var lr = launch.getBoundingClientRect();
-            var ar = actions.getBoundingClientRect();
-            // Order: zoom | org, machine | create — the filter pair sits
-            // evenly between zoom and create.
-            return {
-              gap: ar.left - zr.right,
-              leftGap: or.left - zr.right,
-              rightGap: lr.left - mr.right,
-              ordered: or.right <= mr.left && mr.right <= lr.left,
-              orgHeight: or.height,
-              launchHeight: lr.height,
-              zoomHeight: zr.height,
-              toolbarWidth: toolbar.getBoundingClientRect().width,
-            };
-        """, lambda r: r["gap"] <= 16
-                and abs(r["leftGap"] - r["rightGap"]) <= 1
-                and abs(r["orgHeight"] - r["launchHeight"]) <= 1)
-        assert layout is not None
-        assert layout["gap"] <= 16, (
-            "The organization and create-session controls were distributed across "
-            "the desktop toolbar instead of remaining beside zoom."
-        )
-        assert layout["ordered"], "Expected zoom, org, machine, create from left to right"
-        assert abs(layout["leftGap"] - layout["rightGap"]) <= 1, (
-            "The org + machine filters were not centered between zoom and create"
-        )
-        assert abs(layout["orgHeight"] - layout["launchHeight"]) <= 1, (
-            "The create button was taller than the organization picker"
-        )
-        assert layout["zoomHeight"] <= layout["orgHeight"]
-        assert layout["toolbarWidth"] > 1000
+class TestTopRow:
+    """The top of the page is one row, and a sheet behind the word Sessions."""
 
+    @pytest.mark.parametrize("width", [320, 390, 768, 1440])
+    def test_one_row_that_fits(self, h, width):
+        ab_raw("set", "viewport", str(width), "900")
+        try:
+            ab_eval(ORGS % 9)
+            row = ab_eval_until("""
+                var row = document.querySelector('[data-testid="sessions-page-toolbar"]'), r = row.getBoundingClientRect();
+                var parts = Array.from(row.querySelectorAll('h2, .sessions-orgs, .sessions-refresh, .sessions-launch-control > button'));
+                var boxes = parts.map(function (e) { return e.getBoundingClientRect(); });
+                return {height: r.height, left: r.left, right: r.right, wide: innerWidth,
+                        centers: boxes.map(function (b) { return b.top + b.height / 2; }),
+                        edges: boxes.map(function (b) { return [b.left, b.right]; }),
+                        page: document.documentElement.scrollWidth};
+            """, lambda r: r is not None and len(r["edges"]) == 4)
+            assert row["height"] == 44, row
+            assert max(row["centers"]) - min(row["centers"]) <= 1, row
+            for (_, right), (left, _) in zip(row["edges"], row["edges"][1:]):
+                assert right <= left + 1, f"Two parts of the row overlap: {row}"
+            assert row["edges"][-1][1] <= row["right"] + 1 and row["page"] <= row["wide"], row
+        finally:
+            ab_eval(ORGS_BACK)
+            ab_raw("set", "viewport", "1440", "900")
+
+    def test_many_organizations_slide_and_keep_their_place(self, h):
+        ab_raw("set", "viewport", "390", "844")
+        try:
+            ab_eval(ORGS % 9)
+            first = ab_eval_until("""
+                var row = document.querySelector('.sessions-orgs'), last = row.querySelectorAll('button')[8];
+                if (!last || row.scrollWidth <= row.clientWidth || !row.classList.contains('more-right')) return null;
+                var half = (row.clientWidth / row.querySelector('button').offsetWidth) % 1;
+                row.scrollLeft = 9999;
+                return {at: row.scrollLeft, half: half, touch: getComputedStyle(row).touchAction};
+            """, lambda r: r is not None)
+            assert first["at"] > 0 and first["touch"] == "pan-x", first
+            assert 0.15 < first["half"] < 0.85, f"Nothing shows that more follow: {first}"
+            after = ab_eval_until("""
+                var row = document.querySelector('.sessions-orgs'), last = row.querySelectorAll('button')[8];
+                if (!row.classList.contains('has-one')) { last.click(); return null; }
+                return {at: row.scrollLeft, pressed: last.getAttribute('aria-pressed'),
+                        picked: Alpine.$data(row).selectedOrg, right: row.classList.contains('more-right')};
+            """, lambda r: r is not None)
+            assert after == {"at": first["at"], "pressed": "true", "picked": "org-8", "right": False}
+            again = ab_eval("""
+                document.querySelectorAll('.sessions-orgs button')[8].click();
+                return Alpine.$data(document.querySelector('.sessions-orgs')).selectedOrg;
+            """)
+            assert again == "", "A second tap shows all organizations"
+        finally:
+            ab_eval(ORGS_BACK)
+            ab_raw("set", "viewport", "1440", "900")
+
+    @pytest.mark.parametrize("width", [390, 1440])
+    def test_the_sheet_opens_fits_and_closes(self, h, width):
+        ab_raw("set", "viewport", str(width), "844")
+        try:
+            ab_eval("document.querySelector('[data-testid=\"sessions-view-button\"]').click(); return true;")
+            box = ab_eval_until("""
+                var sheet = document.querySelector('[data-testid="sessions-view"]'), b = sheet.getBoundingClientRect();
+                if (!b.height || sheet.getAnimations().length) return null;
+                var small = Array.from(sheet.querySelectorAll('button')).filter(function (e) { return e.offsetHeight < 44; });
+                return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, wide: innerWidth, high: innerHeight, small: small.length};
+            """, lambda r: r is not None)
+            assert box["left"] >= 0 and box["right"] <= box["wide"] and box["top"] >= 0 and box["bottom"] <= box["high"] + 1, box
+            assert box["small"] == 0, "A choice is too small for a finger"
+            ab_eval("document.querySelector('[data-testid=\"sessions-view-veil\"]').click(); return true;")
+            ab_eval_until("return document.querySelector('[data-testid=\"sessions-view\"]').offsetHeight === 0;", bool)
+        finally:
+            ab_eval(ORGS_BACK)
+            ab_raw("set", "viewport", "1440", "900")
+
+    def test_a_filter_stands_under_the_row_and_a_tap_removes_it(self, h):
+        try:
+            ab_eval("document.querySelector('[data-testid=\"kind-option-working\"]').click(); return true;")
+            chip = ab_eval_until("""
+                var c = document.querySelector('[data-testid="chip-kind"]');
+                return c && c.offsetHeight ? c.textContent.trim() : null;
+            """, lambda r: r is not None)
+            assert chip == "Working"
+            ab_eval("document.querySelector('[data-testid=\"chip-kind\"]').click(); return true;")
+            ab_eval_until("return document.querySelector('[data-testid=\"sessions-chips\"]').offsetHeight === 0;", bool)
+        finally:
+            ab_eval(ORGS_BACK)
+
+
+class TestLaunchMenu:
     def test_launch_menu_stays_inside_viewport_with_all_orgs(self, h):
         ab_raw("set", "viewport", "768", "900")
         try:
@@ -964,40 +892,9 @@ class TestPageGutterAndRowAlignment:
         for centers in rows:
             assert max(centers) - min(centers) <= 0.5, f"Row controls are misaligned: {centers}"
 
-    def test_heading_sort_and_filter_share_one_line_on_a_phone(self, h):
-        """One line for every sort and choice, and one tap opens the choice."""
-        ab_raw("set", "viewport", "390", "844")
-        rows = ab_eval_until("""
-            var line = document.querySelector('.sessions-line');
-            if (!line) return null;
-            var page = Alpine.$data(line), out = [];
-            page.activeSortOptions.forEach(function (sort) { page.kindOptions.forEach(function (kind) {
-              page.activeSort = sort.k; page.showKind(kind.k);
-              out.push([sort.k, kind.k]);
-            }); });
-            page.activeSort = 'lastActivity'; page.showKind('working');
-            return out;
-        """, lambda r: r is not None)
-        assert len(rows) == 20
-        line = ab_eval_until("""
-            var line = document.querySelector('.sessions-line'), name = line.querySelector('[data-testid="kind-name"]');
-            if (!name.offsetWidth || name.textContent !== 'Working') return null;      // the longest case
-            var parts = Array.from(line.querySelectorAll('h2, button')).filter(function (e) { return e.offsetWidth; })
-              .map(function (e) { return e.getBoundingClientRect(); });
-            return {centers: parts.map(function (b) { return b.top + b.height / 2; }), right: Math.max.apply(null, parts.map(function (b) { return b.right; })), wide: innerWidth};
-        """, lambda r: r is not None)
-        assert max(line["centers"]) - min(line["centers"]) <= 1, line
-        assert line["right"] <= line["wide"] - 8, line
-        opened = ab_eval("""
-            var page = Alpine.$data(document.querySelector('.sessions-line')); page.showKind('all');
-            document.querySelector('[data-testid="kind-button"]').click(); return true;
-        """)
-        assert opened
-        ab_eval_until("return document.querySelector('[data-testid=\"kind-menu\"]').offsetWidth;", bool)
-
 
 class TestMachineFilter:
-    """The toolbar's machine picker lists machines running live sessions and
+    """The sheet's machine choices list machines running live sessions and
     narrows the cards to one of them."""
 
     def test_pick_a_machine_to_see_only_its_sessions(self, h):
@@ -1017,9 +914,6 @@ class TestMachineFilter:
         assert added, "Fixture session auto-test-alpha missing from the store"
         try:
             options = ab_eval_until("""
-                var t = document.querySelector('[data-testid="machine-filter-toggle"]');
-                if (!t || t.disabled) return null;
-                t.click();
                 var opts = Array.from(document.querySelectorAll('[data-testid^="machine-filter-option-"]'))
                   .map(function (b) { return b.dataset.testid.replace('machine-filter-option-', ''); });
                 return opts.indexOf('SJC') === -1 ? null : opts;

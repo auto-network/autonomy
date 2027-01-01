@@ -54,64 +54,6 @@
 .sort-option-check { opacity: 0; font-size: 11px; }
 .sort-option.selected .sort-option-check { opacity: 1; }
 
-/* Sessions toolbar: the org picker yields width to the fixed launch control.
-   Keeping this as one nowrap row prevents the + menu from being opened below
-   the mobile viewport while long organization names ellipsize in place. */
-.sessions-page-toolbar { flex-wrap: nowrap; min-width: 0; }
-.sessions-toolbar-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  flex: 0 1 auto;
-  min-width: 0;
-}
-/* Two shrinkable pickers (org, machine): each sizes to its content and is
-   capped, so neither is shrunk below its own label from a fixed basis. */
-.sessions-org-filter {
-  flex: 0 1 auto;
-  max-width: 240px;
-  min-width: 0;
-}
-.sessions-machine-filter {
-  flex: 0 1 auto;
-  max-width: 200px;
-  min-width: 0;
-}
-.sessions-machine-filter .org-picker-trigger { height: 32px; }
-.sessions-toolbar-filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 1 auto;
-  min-width: 0;
-}
-/* The filter is the shared x-org-picker (4c627dd8), whose trigger is 36px;
-   the sessions toolbar's primary controls are 32px (the create button), so
-   size the trigger to the toolbar here. */
-.sessions-org-filter .org-picker-trigger {
-  height: 32px;
-}
-.sessions-org-filter-toggle {
-  box-sizing: border-box;
-  min-height: 32px;
-  max-width: 100%;
-  min-width: 0;
-}
-.sessions-org-filter-value {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sessions-org-filter .sc-org,
-.sessions-launch-control {
-  flex: 0 0 auto;
-}
-/* Anchored at the create button's right edge: the filters to its left push
-   it rightward, and a left-anchored 18rem menu would run off a narrow
-   desktop viewport. */
 .sessions-launch-menu {
   left: auto;
   right: 0;
@@ -151,55 +93,7 @@
 @media (prefers-reduced-motion: reduce) {
   .launch-org-tab, .launch-org-tab-name { transition: none; }
 }
-.sessions-org-filter .sort-toggle-icon {
-  flex: 0 0 auto;
-  font-size: 11px;
-  line-height: 1;
-}
-
-/* A compact icon with a comfortable touch target. Toggling it is also the
-   explicit "apply the current sort now" action. */
-.active-sort-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.active-sort-direction {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  padding: 0;
-  color: #7dd3fc;
-  background: #1e293b;
-  border: 1px solid #334155;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
-}
-.active-sort-direction:hover {
-  color: #bae6fd;
-  background: #334155;
-  border-color: #475569;
-}
-.active-sort-direction:focus-visible {
-  outline: 2px solid #38bdf8;
-  outline-offset: 2px;
-}
-.active-sort-direction svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: transform 140ms ease;
-}
-.active-sort-direction.is-ascending svg { transform: rotate(180deg); }
-
-/* On-screen search chip (sessions page). Its own row under the toolbar so
-   it never competes with the toolbar's three fixed mobile tracks. */
+/* On-screen search chip (sessions page). Its own row under the page's top row. */
 .sessions-search-chip {
   display: flex;
   align-items: center;
@@ -261,89 +155,81 @@
     max-width: calc(100vw - 24px);
     width: max-content;
   }
-  /* Three deliberate tracks: zoom stays left, creation stays right, and
-     the org + machine filter pair sits in the exact middle between them.
-     `display: contents` lets the action children join the toolbar grid
-     without changing the desktop markup or grouping. */
-  .sessions-page-toolbar {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr) max-content;
-    align-items: center;
-  }
-  .sessions-toolbar-actions {
-    display: contents;
-  }
-  .sessions-toolbar-filters {
-    grid-column: 2;
-    justify-self: center;
-    max-width: 100%;
-  }
-  .sessions-org-filter {
-    width: fit-content;
-    max-width: 100%;
-    min-width: 0;
-  }
-  .sessions-toolbar-filters .sessions-machine-filter.org-picker {
-    flex: 0 0 32px;
-    width: 32px;
-    min-width: 32px;
-  }
-  .sessions-machine-filter .org-picker-trigger.is-compact-mobile {
-    width: 32px; min-width: 32px; padding: 0; justify-content: center;
-  }
-  .sessions-launch-control {
-    grid-column: 3;
-  }
-  .sessions-launch-menu {
-    left: auto;
-    right: 0;
-  }
-  .sessions-org-filter-toggle {
-    width: auto;
-    max-width: 100%;
-  }
 }
 
-/* Desktop: the org-filter menu holds a long organization name on ONE line
-   (e.g. "Dynamic Benchmarking") instead of wrapping. It sizes to its content
-   past a comfortable floor, up to a cap, and each option stays a single row.
-   Scoped to the org filter so the sibling Sort/Since dropdowns are unchanged;
-   the mobile rules above (<=767px: width max-content, max-width 100vw-24px)
-   already own the narrow case. */
+/* ── The top of the Sessions page: one row (design 486cae05, version B) ──────
+   Colors are the page's own names, so that the row follows its look. */
+/* --sessions-top-lift: a look whose top bar has no edge can set -28px and bring the row closer. */
+.sessions-top { position: relative; display: flex; align-items: center; height: 44px; margin: var(--sessions-top-lift, -24px) 0 2px; }
+/* As the page's other headings, a little larger. A look with a heading of its own (.section-title) goes before this. */
+.sessions-top-name { flex: none; font-size: 20px; font-weight: 600; line-height: 1; margin: 0; color: var(--color-gray-100); }
+.sessions-top button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.sessions-top :is(button):focus-visible, .sessions-chips button:focus-visible { outline: 2px solid var(--color-sky-400); outline-offset: 1px; }
+.sessions-top-name button { display: flex; align-items: center; gap: 5px; height: 44px; padding-right: 5px; font: inherit; color: inherit; letter-spacing: inherit; }
+.sessions-top svg, .sessions-chips svg { flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.sessions-top-name svg { width: 14px; height: 14px; stroke-width: 1.7; }
+
+/* The organizations. More than fit slide under the finger: the next one shows by half. */
+.sessions-orgs {
+  display: flex; flex: 1 1 0; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; touch-action: pan-x;
+  --fade-l: 0px; --fade-r: 0px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+}
+.sessions-orgs::-webkit-scrollbar { display: none; }
+.sessions-orgs.more-left { --fade-l: 22px; }
+.sessions-orgs.more-right { --fade-r: 22px; }
+.sessions-orgs button { flex: 0 0 44px; height: 44px; display: grid; place-items: center; touch-action: pan-x; transition: opacity .2s; }
+.sessions-orgs.is-many button { flex-basis: 51px; }
+.sessions-orgs span { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; overflow: hidden; background: var(--org); color: #fff; font-size: 13px; line-height: 1; }
+.sessions-orgs span:has(img) { background: none; }
+.sessions-orgs img { width: 100%; height: 100%; object-fit: cover; }
+.sessions-orgs.has-one button { opacity: .38; }
+.sessions-orgs.has-one button[aria-pressed="true"] { opacity: 1; }
+.sessions-orgs button[aria-pressed="true"] span { box-shadow: 0 0 0 2px var(--color-gray-950), 0 0 0 4px var(--org); }
+.sessions-orgs button[aria-pressed="true"] span:has(img) { box-shadow: 0 0 0 2px var(--color-gray-950), 0 0 0 4px var(--color-gray-300); }
+
+/* The order anew. It has the blue of the page's values while the list is out of order. */
+.sessions-refresh { flex: none; width: 44px; height: 44px; display: grid; place-items: center; color: var(--color-gray-400); }
+.sessions-refresh.is-stale { color: var(--color-sky-300); }
+.sessions-refresh svg { width: 20px; height: 20px; stroke-width: 2; }
+.sessions-refresh:active svg { transform: rotate(90deg); transition: transform .15s; }
+
+.sessions-launch-control { flex: none; margin-left: 6px; }
+.sessions-launch-control > button { position: relative; }
+.sessions-launch-control > button::after { content: ''; position: absolute; inset: -6px; }      /* the finger has 44 px */
+
+/* The sheet: from below on a phone, under the word on a wide screen. */
+.sessions-sheet-veil { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / .55); }
+.sessions-sheet {
+  position: fixed; z-index: 61; left: 0; right: 0; bottom: 0; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  padding: 8px 20px calc(env(safe-area-inset-bottom, 0px) + 22px); border-radius: 26px 26px 0 0;
+  background: var(--color-gray-900); border-top: 1px solid var(--color-gray-700); color: var(--color-gray-200);
+}
+.sessions-sheet-moves { transition: transform .24s cubic-bezier(.22, .9, .28, 1), opacity .18s; }
+.sessions-sheet-away { transform: translateY(40%); opacity: 0; }
+.sessions-sheet h3 { margin: 14px 0 7px; font-size: 14px; font-weight: 500; color: var(--color-gray-400); }
+.sessions-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.sessions-choices button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 14px; font-size: 15px; font-weight: 600; color: var(--color-gray-200); background: var(--color-gray-800); border: 1px solid var(--color-gray-700); }
+.sessions-choices button[aria-pressed="true"] { color: var(--color-gray-950); background: var(--color-indigo-400); border-color: var(--color-indigo-400); }
+.sessions-choices small { font-size: 14px; font-weight: 500; opacity: .75; }
+.sessions-choices svg { width: 16px; height: 16px; stroke-width: 1.8; }
+.sessions-choices svg.is-ascending { transform: rotate(180deg); }
+.sessions-sheet .sc-zoom-bar { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; padding: 4px; border-radius: 14px; background: var(--color-gray-950); }
+.sessions-sheet .sc-zoom-btn { width: auto; height: 44px; border-radius: 11px; padding: 0 !important; }
+.sessions-sheet .sc-zoom-btn svg { width: 18px; height: 18px; stroke: none; }
+
+/* What the list leaves out. */
+.sessions-chips { display: flex; gap: 8px; margin: 4px 0 6px; overflow-x: auto; scrollbar-width: none; }
+.sessions-chips button { flex: none; height: 44px; margin: -6px 0; cursor: pointer; }
+.sessions-chips button > span { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border-radius: 16px; font-size: 14px; font-weight: 500; white-space: nowrap; color: var(--color-gray-200); background: var(--color-gray-800); border: 1px solid var(--color-gray-700); }
+.sessions-chips svg { width: 13px; height: 13px; stroke-width: 1.8; }
+
 @media (min-width: 768px) {
-  .sessions-org-filter .sort-menu {
-    min-width: 220px;
-    width: max-content;
-    max-width: 340px;
-  }
-  .sessions-org-filter .sort-option {
-    white-space: nowrap;
-  }
+  .sessions-orgs { flex: 0 1 auto; }
+  .sessions-launch-control { margin-left: auto; }
+  .sessions-sheet-veil { background: none; }
+  .sessions-sheet { position: absolute; left: 0; right: auto; top: 46px; bottom: auto; width: 440px; max-height: calc(100dvh - 150px); padding: 6px 20px 20px; border: 1px solid var(--color-gray-700); border-radius: 20px; box-shadow: 0 18px 50px rgb(0 0 0 / .5); }
+  .sessions-sheet-away { transform: translateY(-6px); }
 }
-
-/* The heading of the live sessions with its controls: one line at every
-   width, so that the list below stays where it is. Where it gets tight the sort's own
-   name is cut first. */
-.sessions-line { flex-wrap: nowrap; min-width: 0; }
-.sessions-line h2::before { content: '● '; }      /* the dot is not part of the heading's name */
-.sessions-line .active-sort-controls { min-width: 0; }
-.sessions-line .sort-wrap:not(.kind-filter) { min-width: 0; }
-.sessions-line .sort-toggle { min-width: 0; }
-.sessions-line .sort-toggle-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; margin: -0.2em 0; }      /* room for a y, and the line no taller */
-
-/* Which sessions are listed: one button with the sort's look. */
-.kind-filter { flex: none; }
-.kind-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative; min-width: 44px; height: 28px; padding: 0 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px; color: var(--color-gray-300); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
-.kind-button::after { content: ''; position: absolute; inset: -9px -1px; }      /* the finger has 46 px */
-.kind-button:hover { background: #334155; }
-.kind-button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
-.kind-button svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.kind-button.is-on { background: var(--color-indigo-400); border-color: var(--color-indigo-400); color: var(--color-gray-950); }
-.kind-filter .sort-menu { right: 0; left: auto; }
-.kind-filter .sort-option { width: 100%; min-height: 32px; font-size: 13.5px; border-radius: 4px !important; }
-@media (min-width: 768px) { .kind-filter .sort-menu { left: 0; right: auto; } }
-@media (max-width: 767px) {
-  .sessions-line { gap: 8px; }
-  .sessions-line .sort-toggle-label { display: none; }
-  .kind-filter .sort-option { min-height: 44px; }
-}
+@media (prefers-reduced-motion: reduce) { .sessions-sheet-moves, .sessions-orgs button, .sessions-refresh svg { transition: none !important; } }

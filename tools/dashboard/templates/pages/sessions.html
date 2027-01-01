@@ -1,23 +1,26 @@
 <div x-data="sessionsPage()" class="pb-safe">
 
-  <!-- Page-level toolbar: zoom (relocated from Active header) + create.
-       Zoom is a global view preference and affects session cards across the page,
-       so it lives above the sections rather than inside either section header. -->
-  <div class="sessions-page-toolbar flex items-center gap-3 pb-3 mb-4 border-b border-gray-800"
-       data-testid="sessions-page-toolbar">
-    {% include 'partials/zoom-toggle.html' %}
-    <div class="sessions-toolbar-actions">
-
-    <!-- Org + machine filters travel as one group: side by side on desktop,
-         one centered pair on mobile. -->
-    <div class="sessions-toolbar-filters">
-    <div class="sessions-org-filter" data-testid="org-filter"
-         x-org-picker="{orgs: orgFilterList, value: selectedOrg, allowAll: true, allLabel: 'All Orgs', testId: 'org-filter-toggle', menuTestId: 'org-filter-menu', optionTestPrefix: 'org-filter-option-', onChange: slug => pickOrgFilter(slug)}"></div>
-    <!-- Machine filter: the shared picker over the machines running a live
-         session now (design ae94e7fd rev 2). Icon-only on mobile. -->
-    <div class="sessions-machine-filter" data-testid="machine-filter"
-         x-org-picker="{orgs: machineFilterList, value: effectiveMachine, allowAll: true, allLabel: 'All Machines', allIcon: machineAllIcon, label: 'Machine', compactOnMobile: true, testId: 'machine-filter-toggle', menuTestId: 'machine-filter-menu', optionTestPrefix: 'machine-filter-option-', onChange: key => pickMachineFilter(key)}"></div>
+  <!-- The top of the page, one row (design 486cae05, version B): the word opens
+       the sheet with everything that changes the view, a letter shows one
+       organization, then the order anew and a new session. -->
+  <div class="sessions-top" data-testid="sessions-page-toolbar">
+    <h2 class="section-title sessions-top-name">
+      <button type="button" @click="viewOpen = !viewOpen" aria-haspopup="dialog" :aria-expanded="String(viewOpen)"
+              data-testid="sessions-view-button">Sessions<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6.300 4 4 4-4"/></svg></button>
+    </h2>
+    <div class="sessions-orgs" role="group" aria-label="Organization" data-testid="org-filter"
+         :class="{ 'has-one': selectedOrg && !lostOrg, 'is-many': orgFilterList.length > 4, 'more-left': orgsMore.left, 'more-right': orgsMore.right }"
+         x-ref="orgs" @scroll.passive="orgsEdges()" @resize.window="orgsEdges()" x-effect="orgFilterList.length; $nextTick(() => orgsEdges())">
+      <template x-for="o in orgFilterList" :key="o.slug">
+        <button type="button" @click="pickOrgFilter(o.slug === selectedOrg ? '' : o.slug)" :aria-pressed="String(o.slug === selectedOrg)"
+                :aria-label="o.name" :title="o.name" :data-testid="'org-filter-option-' + o.slug">
+          <span :style="{ '--org': o.color || 'var(--color-gray-500)' }"><template x-if="o.favicon"><img :src="o.favicon" alt=""></template><template x-if="!o.favicon"><b x-text="o.initial"></b></template></span>
+        </button>
+      </template>
     </div>
+    <button type="button" class="sessions-refresh" :class="{ 'is-stale': orderStale }" @click="sortAnew()" aria-label="Sort again" title="Sort again" data-testid="active-sort-refresh">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.500 12a7.500 7.500 0 1 1-2.300-5.400"/><path d="M19.700 3.500v4.200h-4.200"/></svg>
+    </button>
     <div x-data="{ open: false }" @launch-menu-close.window="open = false" @launch-menu-open.window="open = true" class="relative sessions-launch-control" data-testid="session-launch-dropdown">
       <button @click="open = !open; if (open) openLaunchMenu()"
               class="w-8 h-8 flex items-center justify-center rounded-lg
@@ -311,7 +314,44 @@
         </div>
       </div>
     </div>
+
+    <div class="sessions-sheet-veil" x-show="viewOpen" x-cloak @click="viewOpen = false" data-testid="sessions-view-veil"></div>
+    <div class="sessions-sheet" role="dialog" aria-label="Sessions" x-show="viewOpen" x-cloak @keydown.escape.window="viewOpen = false"
+         x-transition:enter="sessions-sheet-moves" x-transition:enter-start="sessions-sheet-away" x-transition:leave="sessions-sheet-moves" x-transition:leave-end="sessions-sheet-away"
+         data-testid="sessions-view">
+      <h3>Sort</h3>
+      <div class="sessions-choices" data-testid="active-sort-choices">
+        <template x-for="o in activeSortOptions" :key="o.k">
+          <button type="button" @click="pickActiveSort(o.k)" :aria-pressed="String(activeSort === o.k)" :title="activeSort === o.k ? activeSortDirectionTitle() : null" :data-testid="'active-sort-option-' + o.k">
+            <span x-text="o.l"></span><svg x-show="activeSort === o.k" :class="{ 'is-ascending': activeSortDirection === 'asc' }" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg>
+          </button>
+        </template>
+      </div>
+      <h3>State</h3>
+      <div class="sessions-choices" data-testid="kind-choices">
+        <template x-for="o in kindOptions" :key="o.k">
+          <button type="button" @click="showKind(o.k)" :aria-pressed="String(kind === o.k)" :data-testid="'kind-option-' + o.k"><span x-text="o.l"></span><small x-text="kindCount(o.k)"></small></button>
+        </template>
+      </div>
+      <template x-if="machineFilterList.length > 1"><div>
+        <h3>Machine</h3>
+        <div class="sessions-choices" data-testid="machine-filter">
+          <button type="button" @click="pickMachineFilter('')" :aria-pressed="String(!effectiveMachine)" data-testid="machine-filter-option-all">All</button>
+          <template x-for="m in machineFilterList" :key="m.slug">
+            <button type="button" @click="pickMachineFilter(m.slug)" :aria-pressed="String(effectiveMachine === m.slug)" :title="m.detail" x-text="m.name" :data-testid="'machine-filter-option-' + m.slug"></button>
+          </template>
+        </div>
+      </div></template>
+      <h3>Detail</h3>
+      {% include 'partials/zoom-toggle.html' %}
     </div>
+  </div>
+
+  <!-- What the list leaves out, beside the organization, which the row shows. -->
+  <div class="sessions-chips" x-show="effectiveMachine || kind !== 'all' || lostOrg" x-cloak data-testid="sessions-chips">
+    <template x-if="lostOrg"><button type="button" @click="pickOrgFilter('')" :aria-label="'Remove filter: ' + lostOrg" data-testid="chip-org"><span><span x-text="lostOrg"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.500 4.500 7 7M11.500 4.500l-7 7"/></svg></span></button></template>
+    <template x-if="effectiveMachine"><button type="button" @click="pickMachineFilter('')" :aria-label="'Remove filter: ' + machineName" data-testid="chip-machine"><span><span x-text="machineName"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.500 4.500 7 7M11.500 4.500l-7 7"/></svg></span></button></template>
+    <template x-if="kind !== 'all'"><button type="button" @click="showKind('all')" :aria-label="'Remove filter: ' + kindLabel" data-testid="chip-kind"><span><span x-text="kindLabel"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.500 4.500 7 7M11.500 4.500l-7 7"/></svg></span></button></template>
   </div>
 
   <!-- On-screen search chip. The header search box narrows every list on
@@ -363,47 +403,6 @@
 
   <!-- Active Sessions (interactive: host, chatwith, terminal) -->
   <section aria-label="Sessions" class="mb-8" data-testid="active-sessions-section">
-    <div class="sessions-line flex items-center gap-3 mb-3">
-      <h2 class="text-lg font-semibold text-green-400 leading-none">Sessions</h2>
-      <div class="active-sort-controls">
-      {% with testid='active-sort-toggle',
-              label='Sort:',
-              value_expr='activeSort',
-              options_expr='activeSortOptions' %}
-        {% include 'partials/dropdown-toggle.html' %}
-      {% endwith %}
-      <button type="button"
-              class="active-sort-direction"
-              :class="activeSortDirection === 'asc' ? 'is-ascending' : ''"
-              @click="toggleActiveSortDirection()"
-              :title="activeSortDirectionTitle()"
-              :aria-label="activeSortDirectionTitle()"
-              data-testid="active-sort-direction">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-          <path d="M4 2.5v10.5m0 0 2.5-2.5M4 13l-2.5-2.5"/>
-          <path d="M9 4h5M9 8h3.5M9 12h2"/>
-        </svg>
-      </button>
-      <!-- Which sessions are listed. One button: a tap anywhere on it opens the choice.
-           It is an icon while all are listed and says the kind otherwise. -->
-      <div class="sort-wrap kind-filter" x-data="{ open: false }" @keydown.escape="open = false" data-testid="kind-filter">
-        <button type="button" class="kind-button" :class="{ 'is-on': kind !== 'all' }" aria-haspopup="menu" :aria-expanded="String(open)"
-                :aria-label="'Sessions listed: ' + kindLabel" @click="open = !open" data-testid="kind-button">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M4.500 8h7M6.800 12.500h2.400"/></svg>
-          <span x-show="kind !== 'all'" x-text="kindLabel" data-testid="kind-name"></span>
-          <span class="sort-toggle-icon" aria-hidden="true">▾</span>
-        </button>
-        <div class="sort-menu" role="menu" x-show="open" x-cloak @click.away="open = false" data-testid="kind-menu">
-          <template x-for="opt in kindOptions" :key="opt.k">
-            <button type="button" role="menuitemradio" class="sort-option" :class="kind === opt.k ? 'selected' : ''" :aria-checked="String(kind === opt.k)"
-                    @click="showKind(opt.k); open = false" :data-testid="'kind-option-' + opt.k">
-              <span x-text="opt.l"></span><span class="sort-option-check">✓</span>
-            </button>
-          </template>
-        </div>
-      </div>
-      </div>
-    </div>
     <template x-if="activeInteractive.length === 0">
       <div class="text-gray-500 text-sm" x-text="activeEmptyMessage()" data-testid="active-empty-msg"></div>
     </template>

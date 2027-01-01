@@ -60,7 +60,6 @@ class TestOrgPickerBehavior:
         assert result and all(result.values()), result
 
     @pytest.mark.parametrize("route,root,inventory,value,callback,testid", [
-        ("sessions", "sessionsPage()", "orgFilterList", "selectedOrg", "pickOrgFilter", "org-filter-toggle"),
         ("search", "searchPage()", "orgList", "selectedOrg", "pickOrg", "sp-org-chip"),
         ("worktrees", "worktreesPage()", "orgs", "selectedOrg", "setOrg", "worktrees-org-select"),
         ("beads", "beadsPage()", "orgs", "selectedOrg", "setOrg", "beads-org-select"),
