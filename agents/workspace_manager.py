@@ -2012,8 +2012,10 @@ def prepare_session_mounts(
     # Resolve existing folders before fetching any source. The configured
     # address can change while the worktree still belongs to its original clone.
     kept: dict[int, Path] = {}
+    original_urls: dict[int, str] = {}
     if resumed:
         claimed = set()
+        missing_worktree = False
         for repo in workspace.repos:
             clone = managed_clone_path(repo.url, repos_dir=repos_dir)
             if not repo.writable:
@@ -2028,6 +2030,7 @@ def prepare_session_mounts(
                 raise WorkspaceError(f"More than one repository or folder matches {name}.")
             claimed.add(worktree)
             if not os.path.lexists(worktree) and not os.path.lexists(legacy):
+                missing_worktree = True
                 continue
             if worktree.is_symlink() or not (worktree / ".git").is_file():
                 raise WorkspaceError(f"Git cannot identify the existing folder for {name}.")
@@ -2039,10 +2042,15 @@ def prepare_session_mounts(
                     continue
                 raise WorkspaceError(f"Git cannot read the existing worktree for {name}.")
             kept[id(repo)] = existing
-            if existing.resolve() != clone.resolve() and resume_notices is not None:
-                resume_notices.append(
-                    f"The session uses its existing {name} worktree after a source change."
-                )
+            if existing.resolve() != clone.resolve():
+                original = recorded_address(existing) or str(existing)
+                original_urls[id(repo)] = original
+                if resume_notices is not None:
+                    old_host = "a local repository" if _is_local_url(original) else parse_repo_url(original)[0]
+                    new_host = "a local repository" if repo.local_path else parse_repo_url(repo.url)[0]
+                    resume_notices.append(
+                        f"The {name} worktree comes from {old_host}. The workspace now names {new_host}."
+                    )
 
         session_dir = worktrees_dir / session_name
         if session_dir.is_dir():
@@ -2050,10 +2058,15 @@ def prepare_session_mounts(
                 folder.name for folder in session_dir.iterdir()
                 if folder not in claimed and os.path.lexists(folder / ".git")
             )
-            if unmatched:
+            if unmatched and missing_worktree:
                 raise WorkspaceError(
-                    f"The workspace has no matching repository for {', '.join(unmatched)}."
+                    f"Git cannot match the existing folders to the workspace: {', '.join(unmatched)}."
                 )
+            if resume_notices is not None:
+                for folder in unmatched:
+                    name = _logical_repo_name(folder, session_name)
+                    resume_notices.append(f"The workspace no longer lists {name}. Its folder is still on disk.")
+
 
     def _clone(repo) -> Path | None:
         here = kept.get(id(repo))
@@ -2113,24 +2126,25 @@ def prepare_session_mounts(
                     # mutating global or host configuration.
                     _set(clone, "user.name", "Autonomy Workspace")
                     _set(clone, "user.email", "workspace@local")
-                # If the workspace's commit policy requires a GPG signature, wire the
-                # worktree to sign via the operator's browser (best-effort; a policy
-                # that doesn't require signing writes nothing, and any failure is
-                # swallowed so it never breaks mount prep).
-                configure_commit_signing(
-                    worktree,
-                    repo_slug=commit_repo_slug(repo.url),
-                    org=getattr(workspace, "graph_project", None),
-                    workspace_id=getattr(workspace, "workspace_id", None)
-                    or getattr(workspace, "id", None),
-                    url=repo.url,
-                )
-                # Every session commit gets an Autonomy-Provenance trailer so the
-                # fast-forward merge carries persona/session/turn to master.
-                _install_commit_msg_hook(worktree)
-                _install_invalidation_hooks(
-                    worktree, _worktree_basename(repo.url),
-                )
+            source_url = original_urls.get(id(repo), repo.url)
+            # If the workspace's commit policy requires a GPG signature, wire the
+            # worktree to sign via the operator's browser (best-effort; a policy
+            # that doesn't require signing writes nothing, and any failure is
+            # swallowed so it never breaks mount prep).
+            configure_commit_signing(
+                worktree,
+                repo_slug=commit_repo_slug(source_url),
+                org=getattr(workspace, "graph_project", None),
+                workspace_id=getattr(workspace, "workspace_id", None)
+                or getattr(workspace, "id", None),
+                url=source_url,
+            )
+            # Every session commit gets an Autonomy-Provenance trailer so the
+            # fast-forward merge carries persona/session/turn to master.
+            _install_commit_msg_hook(worktree)
+            _install_invalidation_hooks(
+                worktree, _worktree_basename(repo.url),
+            )
             mounts[Ours(worktree)] = repo.mount
             # The worktree's record names <worktree>/.git. With that file there
             # inside the container too, ``git worktree prune`` run in the

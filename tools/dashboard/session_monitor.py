@@ -2231,7 +2231,10 @@ class SessionMonitor:
                 "last_activity": s.get("last_activity") or s["created_at"],
                 "last_input_at": s.get("last_input_at"),
                 "last_message": s.get("last_message", ""),
-                "topics": json.loads(s.get("topics") or "[]"),
+                "topics": [
+                    *json.loads(s.get("resume_notices") or "[]"),
+                    *json.loads(s.get("topics") or "[]"),
+                ],
                 "todos": json.loads(s.get("todos") or "[]"),
                 "nag_enabled": bool(s.get("nag_enabled")),
                 "nag_interval": s.get("nag_interval") or 15,

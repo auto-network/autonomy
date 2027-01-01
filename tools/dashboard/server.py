@@ -12509,12 +12509,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                 moved=prepare.moved,
             )
             _remaining_step_timeout(prepare.deadline, "preparing")
-            if resume_notices:
-                row = dashboard_db.get_session(tmux_name) or {}
-                topics = json.loads(row.get("topics") or "[]")
-                dashboard_db.update_topics(tmux_name, list(dict.fromkeys(
-                    [*resume_notices, *topics]
-                )))
+            dashboard_db.set_resume_notices(tmux_name, resume_notices)
         else:
             proj = None
             mounts = None

@@ -618,7 +618,7 @@ def _init_db(db_path: Path | None) -> None:
                    # What was chosen for this start (set_launch_choices).
                    "launch_choices",
                    # The keys it started without (set_missing_keys).
-                   "missing_keys"):
+                   "missing_keys", "resume_notices"):
         try:
             _conn.execute(f"SELECT {column} FROM tmux_sessions LIMIT 0")
         except sqlite3.OperationalError:
@@ -1803,6 +1803,14 @@ def update_label(tmux_name: str, label: str) -> None:
     """Set or clear the user-facing label for a session."""
     conn = get_conn()
     conn.execute("UPDATE tmux_sessions SET label=? WHERE tmux_name=?", (label, tmux_name))
+    conn.commit()
+
+
+def set_resume_notices(tmux_name: str, notices: list[str]) -> None:
+    """Keep resume notices for the session card independently of agent topics."""
+    conn = get_conn()
+    conn.execute("UPDATE tmux_sessions SET resume_notices=? WHERE tmux_name=?",
+                 (json.dumps(list(dict.fromkeys(notices))) if notices else None, tmux_name))
     conn.commit()
 
 

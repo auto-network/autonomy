@@ -3417,8 +3417,10 @@ def test_resume_uses_the_worktree_when_the_workspace_source_changes(tmp_path):
     worktrees_dir = tmp_path / "worktrees"
     session = "sess-source-changed"
 
-    def prepare(source, *, added=False, **kwargs):
-        sources = [(source, "/workspace/primary"), (secondary, "/workspace/second")]
+    def prepare(source, *, added=False, removed=False, **kwargs):
+        sources = [(source, "/workspace/primary")]
+        if not removed:
+            sources.append((secondary, "/workspace/second"))
         if added:
             sources.append((new, "/workspace/new"))
         project = ProjectConfig(id="w", name="w", description="", image="img", graph_project="gp",
@@ -3435,9 +3437,18 @@ def test_resume_uses_the_worktree_when_the_workspace_source_changes(tmp_path):
 
     notices = []
     assert prepare(replacement, resumed=True, resume_notices=notices) == first
-    assert len(notices) == 1 and "source change" in notices[0]
+    assert len(notices) == 1 and "The workspace now names" in notices[0]
     assert (primary / "README.md").read_text() == "changed"
     assert (second / "draft.txt").read_text() == "draft"
+
+    notices.clear()
+    mounts = prepare(replacement, resumed=True, removed=True, resume_notices=notices)
+    assert mounts[str(primary)] == "/workspace/primary"
+    assert str(second) not in mounts
+    assert (second / "draft.txt").read_text() == "draft"
+    assert any("no longer lists" in notice and "second.git" in notice for notice in notices)
+    with pytest.raises(wm.WorkspaceError, match="cannot match"):
+        prepare(replacement, resumed=True, removed=True, added=True)
 
     (second / "draft.txt").unlink()
     second_clone = wm.managed_clone_path(str(secondary), repos_dir=repos_dir)

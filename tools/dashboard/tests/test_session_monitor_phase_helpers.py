@@ -231,6 +231,17 @@ async def test_registry_payload_startup_state_null_after_running(db, monitor):
     assert entry["startup_state"] is None
 
 
+@pytest.mark.asyncio
+async def test_registry_keeps_resume_notice_when_session_updates_topics(db, monitor):
+    await monitor.register_pending("auto-test", project="x")
+    notice = "The infra worktree comes from github.com. The workspace now names git.example."
+    dashboard_db.set_resume_notices("auto-test", [notice, notice])
+    dashboard_db.update_topics("auto-test", ["Preparing a patch"])
+
+    entry = next(row for row in monitor.get_registry() if row["session_id"] == "auto-test")
+    assert entry["topics"] == [notice, "Preparing a patch"]
+
+
 # ── Liveness sweep vs in-flight launches (the resume-reap race) ─────
 
 
