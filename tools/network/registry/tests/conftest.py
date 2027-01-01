@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tools.network.idkit import KeyPair, Subject, issue_cert
+from tools.network.registry import disk
 from tools.network.registry.app import create_app
 from tools.network.registry.signing import sign_request
 from tools.network.relaykit.frames import (
@@ -51,6 +53,14 @@ class Clock:
 
     def advance(self, seconds: int) -> None:
         self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def a_disk_with_room(monkeypatch):
+    """The registry refuses what is new on a nearly full disk; how full the
+    computer is that runs the tests is not what they are about."""
+    monkeypatch.setattr(disk, "shutil", SimpleNamespace(
+        disk_usage=lambda _path: SimpleNamespace(total=100, used=10, free=90)))
 
 
 @pytest.fixture
