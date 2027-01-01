@@ -178,7 +178,8 @@
           var listed = ((r.ok && r.body.orgs) || []).map(orgFromEntry).filter(function (o) {
             return o.slug && o.slug !== 'personal' && o.slug !== 'machine';
           });
-          self.profOrgs = [{ slug: 'personal', name: 'Personal', personal: true, color: '#9ca3af', initial: 'P' }].concat(listed);
+          var own = ((r.ok && r.body.orgs) || []).map(orgFromEntry).filter(function (o) { return o.slug === 'personal'; })[0] || {};
+          self.profOrgs = [{ slug: 'personal', name: 'Personal', personal: true, color: '#9ca3af', initial: 'P', favicon: own.favicon || null }].concat(listed);
           if (!self.profOrgs.some(function (o) { return o.slug === self.profOrg; })) self.profOrg = 'personal';
           // Scroll-snap keeps the Add tile (the only item before the list
           // arrived) snapped, which scrolls Personal out of view: start over.
@@ -369,8 +370,10 @@
       get profOrgSel() { var s = this.profOrg; return this.profOrgs.filter(function (o) { return o.slug === s; })[0] || this.profOrgs[0] || { slug: 'personal', personal: true, name: 'Personal' }; },
       profScreens: function (o) {
         if (o.personal) {
-          return [{ id: 'profile', label: 'Profile' }, { id: 'published-links', label: 'Published links' },
-            { id: 'machines', label: 'Synchronization', link: '/fleet' }];
+          return [{ id: 'profile', label: 'Profile' }, { id: 'emblem', label: 'Icon', page: { kind: 'emblem' } }]
+            .concat(this.profAutoOn ? [{ id: 'auto', label: 'Auto', detail: 'Look and voice', page: { kind: 'auto' } }] : [])
+            .concat([{ id: 'published-links', label: 'Published links' },
+            { id: 'machines', label: 'Synchronization', link: '/fleet' }]);
         }
         var shipped = ((root.AutonomyOrgSettings && root.AutonomyOrgSettings.screens()) || []).slice()
           .sort(function (a, b) { return (a.order || 0) - (b.order || 0); })
@@ -487,6 +490,7 @@
           if (page.kind === 'org') self.profMount(page.screen);
           if (page.kind === 'credentials') self.profMountCredentials();
           if (page.kind === 'auto') self.profMountAuto();
+          if (page.kind === 'emblem') self.profLoadEmblem();
         });
       },
       profBack: function () {
@@ -535,6 +539,37 @@
           if (root.console) root.console.error('credentials panel', e);
         });
       },
+      // The icon of one's own workspace: a tap chooses and saves (personal_emblem.py).
+      profEmblem: { icon: '', color: '' }, profEmblems: null, profEmblemError: '', _emblemTap: 0, _emblemSaves: Promise.resolve(),
+      profLoadEmblem: function () {
+        var self = this;
+        self.profEmblemError = '';
+        return Promise.all([self.profEmblems ? { ok: true, body: self.profEmblems } : json('/static/emblems/emblems.json'), json('/api/personal/emblem', { cache: 'no-store' })]).then(function (r) {
+          if (!r[0].ok || !r[1].ok) throw new Error();
+          self.profEmblems = r[0].body; self.profEmblem = r[1].body;
+        }).catch(function () { self.profEmblemError = 'The icons couldn’t be loaded. Go back and try again.'; });
+      },
+      get profEmblemColors() { var c = (this.profEmblems || {}).colors || {}; return Object.keys(c).map(function (id) { return { id: id, ground: c[id].ground, ink: c[id].ink }; }); },
+      profEmblemNow: function () {
+        var id = this.profEmblem.icon, color = this.profEmblem.color, found = null;
+        ((this.profEmblems || {}).groups || []).forEach(function (g) { g.icons.forEach(function (i) { if (i.id === id) found = i; }); });
+        return { path: found ? found.path : '', color: this.profEmblemColors.filter(function (c) { return c.id === color; })[0] || { ground: '', ink: '#e9e4da' } };
+      },
+      profChooseEmblem: function (change) {
+        var self = this, tap = ++self._emblemTap, mine = Object.assign({}, self.profEmblem, change);
+        self.profEmblem = mine;
+        self.profEmblemError = '';
+        // One after the other, so that the last tap is also the last one saved.
+        self._emblemSaves = self._emblemSaves.then(function () {
+          if (self._emblemTap !== tap) return null;
+          return json('/api/personal/emblem', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mine) }).then(function (r) {
+            if (!r.ok) throw new Error();
+            root.dispatchEvent(new CustomEvent('orgs:changed'));
+            return self.loadOrgs();
+          });
+        }).catch(function () { self.profEmblemError = 'Your choice couldn’t be saved. Try again.'; });
+        return self._emblemSaves;
+      },
       // How the person's own Auto looks and sounds (your-auto.js), behind the
       // same switch as in the set-up. Its files are loaded when it is opened.
       profAutoOn: false, profAutoError: '', _auto: null, _autoTurn: 0,
@@ -572,12 +607,13 @@
         if (!p) return 'Profile';
         if (p.kind === 'credentials') return 'Credentials';
         if (p.kind === 'auto') return 'Auto';
+        if (p.kind === 'emblem') return 'Icon';
         if (p.kind === 'profile') return 'Profile';
         if (p.kind === 'add') return 'Add an organization';
         var s = this.profScreens(this.profOrgSel).filter(function (x) { return x.id === p.screen; })[0];
         return s ? s.label : '';
       },
-      get profSubtitle() { var p = this.profPage; return p && (p.kind === 'org' || p.kind === 'profile') ? this.profOrgSel.name : ''; },
+      get profSubtitle() { var p = this.profPage; return p && (p.kind === 'org' || p.kind === 'profile' || p.kind === 'emblem') ? this.profOrgSel.name : ''; },
       profCreateOrg: function () { this.closeProfile(); if (root.AutonomyCreateOrg) root.AutonomyCreateOrg.open({ entry: 'standalone' }); },
       profJoin: function () { this.closeNow(); root.location.assign('/network/join'); },
 

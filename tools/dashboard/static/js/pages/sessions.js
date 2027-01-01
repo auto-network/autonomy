@@ -1768,6 +1768,8 @@
         this._fetchProjects();
         // Fetch org list for the toolbar filter dropdown
         this._fetchOrgFilterList();
+        this._onOrgsChanged = function () { self._fetchOrgFilterList(); };
+        window.addEventListener('orgs:changed', this._onOrgsChanged);
         // Fleet machines: the machine filter names this machine from them
         this._fetchLaunchTargets();
 
@@ -2824,6 +2826,7 @@
           this._resourceHandler = null;
         }
         if (this._onCreateTerminal) window.removeEventListener('create-terminal', this._onCreateTerminal);
+        if (this._onOrgsChanged) window.removeEventListener('orgs:changed', this._onOrgsChanged);
         clearTimeout(this._searchTimer);
         if (this._onSearchInput) {
           var gs = document.getElementById('global-search');

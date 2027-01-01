@@ -136,7 +136,7 @@ describe('profile sheet model', () => {
     const rows = s.profScreens(s.profOrgs[1]);
     assert.deepEqual(rows.map(r => r.id), ['profile', 'charter', 'membership']);
     assert.equal(rows[2].detail, '2 members');
-    assert.deepEqual(s.profScreens(s.profOrgs[0]).map(r => r.id), ['profile', 'published-links', 'machines']);
+    assert.deepEqual(s.profScreens(s.profOrgs[0]).map(r => r.id), ['profile', 'emblem', 'published-links', 'machines']);
   });
 
   it('an organization with no registry binding is private', async () => {

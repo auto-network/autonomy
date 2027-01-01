@@ -1,0 +1,20 @@
+/* Choosing the icon of one's own workspace, in the profile sheet (design 2506952e). */
+.emb-see { display: flex; align-items: center; gap: 18px; height: 60px; padding: 0 14px; overflow: hidden; border: 1px solid var(--color-gray-700); border-radius: 16px; color: var(--color-gray-100); }
+.emb-see b { font-size: 20px; font-weight: 600; margin-right: 2px; }
+.emb-see > svg, .emb-org { flex: none; width: 27px; height: 27px; border-radius: 50%; overflow: hidden; }
+.emb-org { display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 700; line-height: 1; }
+.emb-org img { width: 100%; height: 100%; object-fit: cover; }
+.emb-mark { fill: currentColor; }
+.emb-mark.has-ground { padding: 5px; }
+.emb-colors { display: flex; justify-content: space-between; margin: 12px 0 0; }
+.emb-colors button { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50% !important; }
+.emb-colors i { width: 30px; height: 30px; border-radius: 50%; }
+.emb-colors .is-plain { border: 1.5px solid var(--color-gray-500); }
+.emb-colors [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--color-indigo-400); }
+.emb h3 { margin: 16px 0 4px; font-size: 13px; font-weight: 500; color: var(--color-gray-400); }
+.emb-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.emb-grid button { display: grid; place-items: center; aspect-ratio: 1; border-radius: 14px; color: var(--color-gray-200); }
+.emb-grid svg { width: 27px; height: 27px; fill: currentColor; }
+.emb-grid [aria-pressed="true"] { background: var(--color-gray-800); box-shadow: inset 0 0 0 2px var(--color-indigo-400); }
+.emb button:focus-visible { outline: 2px solid var(--color-sky-400); outline-offset: 1px; }
+@media (hover: hover) { .emb-grid button:hover { background: var(--color-gray-800); } }

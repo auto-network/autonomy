@@ -150,8 +150,11 @@
                     <span class="w-14 h-14 rounded-2xl flex items-center justify-center overflow-hidden"
                           :class="profOrg === o.slug ? 'ring-2 ring-indigo-400 ring-offset-2 ring-offset-gray-900' : ''"
                           :style="profFavicon(o) ? 'background:#1f2937' : 'background:' + (o.color || '#4b5563')">
-                      <template x-if="o.personal">
+                      <template x-if="o.personal && !profFavicon(o)">
                         <svg viewBox="0 0 24 24" class="w-7 h-7 text-white" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.2-3.8 4-5.6 7.5-5.6s6.3 1.8 7.5 5.6"/></svg>
+                      </template>
+                      <template x-if="o.personal && o.favicon">
+                        <img :src="o.favicon" alt="" class="w-full h-full object-cover" x-show="profFavicon(o)" @error="profIconFailed[o.slug] = true">
                       </template>
                       <template x-if="!o.personal && !profFavicon(o)"><span class="text-xl font-bold text-white" x-text="o.initial"></span></template>
                       <template x-if="!o.personal && o.favicon">
@@ -177,11 +180,12 @@
                   <div x-show="profOrgSel.byline" class="text-xs text-gray-400 truncate" x-text="profOrgSel.byline"></div>
                 </div>
                 <template x-for="s in profScreens(profOrgSel)" :key="profOrgSel.slug + s.id">
-                  <button type="button" @click="s.id === 'profile' ? profGo({ kind: 'profile' }) : profGo({ kind: 'org', screen: s.id, link: s.link })"
+                  <button type="button" @click="s.id === 'profile' ? profGo({ kind: 'profile' }) : s.page ? profGo(s.page) : profGo({ kind: 'org', screen: s.id, link: s.link })"
                           :data-testid="'identity-org-screen-' + s.id"
                           class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 border-t border-gray-800 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
                     <span class="flex-1 text-[15px] text-gray-200" x-text="s.label"></span>
                     <span class="text-xs text-gray-500" x-text="s.id === 'profile' ? profProfileName(profOrgSel.slug) : (s.detail || '')"></span>
+                    <template x-if="s.id === 'emblem' && profFavicon(profOrgSel)"><img :src="profOrgSel.favicon" alt="" class="w-7 h-7 rounded-full object-cover"></template>
                     <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
                   </button>
                 </template>
@@ -249,15 +253,6 @@
               </div>
             </div>
 
-            <div x-show="profAutoOn" x-cloak class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
-              <button type="button" @click="profGo({ kind: 'auto' })" data-testid="identity-auto"
-                      class="w-full min-h-[52px] flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-gray-800/70 active:bg-gray-800/70">
-                <span class="flex-1 text-[15px] text-gray-200">Auto</span>
-                <span class="text-xs text-gray-500">Look and voice</span>
-                <svg viewBox="0 0 24 24" class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
-              </button>
-            </div>
-
             <div class="space-y-2">
               <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-500">This dashboard</span>
               <div class="rounded-2xl border border-gray-800 bg-gray-800/40 overflow-hidden">
@@ -303,6 +298,31 @@
           <!-- ===== credentials: the shipped manager, mounted ===== -->
           <div x-show="profPage && profPage.kind === 'credentials'" class="pb-10">
             <div x-ref="credMount"></div>
+          </div>
+
+          <!-- ===== the icon of one's own workspace (design 2506952e) ===== -->
+          <div x-show="profPage && profPage.kind === 'emblem'" class="px-4 pt-4 pb-10 emb" data-testid="identity-emblem">
+            <div class="emb-see" aria-hidden="true">
+              <b class="section-title">Sessions</b>
+              <svg viewBox="0 0 256 256" class="emb-mark" :class="profEmblemNow().color.ground ? 'has-ground' : ''" :style="'background:' + (profEmblemNow().color.ground || 'none') + ';color:' + profEmblemNow().color.ink"><path :d="profEmblemNow().path"/></svg>
+              <template x-for="o in profOrgs.filter(function (x) { return !x.personal; }).slice(0, 3)" :key="o.slug"><span class="emb-org" :style="profFavicon(o) ? '' : 'background:' + (o.color || '#4b5563')"><img x-show="profFavicon(o)" :src="o.favicon || ''" alt=""><span x-show="!profFavicon(o)" x-text="o.initial"></span></span></template>
+            </div>
+            <div class="emb-colors" role="group" aria-label="Color">
+              <template x-for="c in profEmblemColors" :key="c.id">
+                <button type="button" @click="profChooseEmblem({ color: c.id })" :aria-pressed="String(profEmblem.color === c.id)" :aria-label="c.id[0].toUpperCase() + c.id.slice(1)" :data-testid="'emblem-color-' + c.id"><i :class="c.ground ? '' : 'is-plain'" :style="c.ground ? 'background:' + c.ground : ''"></i></button>
+              </template>
+            </div>
+            <p x-show="profEmblemError" x-cloak class="mt-2 text-sm text-red-300" role="alert" data-testid="emblem-error" x-text="profEmblemError"></p>
+            <template x-for="g in (profEmblems || { groups: [] }).groups" :key="g.group">
+              <div>
+                <h3 x-text="g.group"></h3>
+                <div class="emb-grid" role="group" :aria-label="g.group">
+                  <template x-for="i in g.icons" :key="i.id">
+                    <button type="button" @click="profChooseEmblem({ icon: i.id })" :aria-pressed="String(profEmblem.icon === i.id)" :aria-label="i.id.replace(/-/g, ' ')" :data-testid="'emblem-' + i.id"><svg viewBox="0 0 256 256" aria-hidden="true"><path :d="i.path"/></svg></button>
+                  </template>
+                </div>
+              </div>
+            </template>
           </div>
 
           <!-- ===== Auto: how one's own looks and sounds ===== -->

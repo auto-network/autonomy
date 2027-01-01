@@ -29,7 +29,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from tools.dashboard import identity_routes, org_identity, personal_profile
+from tools.dashboard import identity_routes, org_identity, personal_emblem, personal_profile
 from tools.graph.db import GraphDB
 
 # Reuse the real personal-root ceremony from the identity-routes suite.
@@ -42,9 +42,7 @@ from tools.network.idkit import KeyPair
 ORG = "idorg"
 
 _ATT_A = "aaaaaaaa-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
-_ATT_B = "bbbbbbbb-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
-_AVATAR_A = f"/api/attachment/{_ATT_A}?org=personal"
-_AVATAR_B = f"/api/attachment/{_ATT_B}?org=personal"
+_FIRST_EMBLEM = personal_emblem.picture(personal_emblem.library()["default"])
 
 
 @pytest.fixture
@@ -102,7 +100,7 @@ def test_no_identity_keeps_generated_personal(env):
     assert identity["slug"] == "personal"
     assert identity["name"] == "personal"           # generated (slug)
     assert identity["initial"] == "P"               # generated
-    assert identity["favicon"] is None
+    assert identity["favicon"] == _FIRST_EMBLEM
     assert identity["icon_data_uri"] is None
     assert identity["resolved"] is True
 
@@ -115,7 +113,7 @@ def test_root_name_fallback_without_writing(env, root):
     identity = _personal()
     assert identity["name"] == "Jordan Sample"
     assert identity["initial"] == "JS"              # derived from root name
-    assert identity["favicon"] is None
+    assert identity["favicon"] == _FIRST_EMBLEM
     assert identity["icon_data_uri"] is None
     # A resolve must never persist a profile row.
     assert personal_profile.profile_member() is None
@@ -132,7 +130,7 @@ def test_stored_profile_without_avatar(env, root):
     assert identity["name"] == "Jer Doe"
     assert identity["initial"] == "JD"              # derived from new name
     # No avatar → no unrelated branding invented.
-    assert identity["favicon"] is None
+    assert identity["favicon"] == _FIRST_EMBLEM
     assert identity["icon_data_uri"] is None
 
 
@@ -152,8 +150,8 @@ def test_stored_profile_with_avatar(env, root):
     personal_profile.set_avatar(_ATT_A)
     identity = _personal()
     assert identity["name"] == "Jer"
-    # The photo is the attachment: favicon carries its URL, no inline icon.
-    assert identity["favicon"] == _AVATAR_A
+    # The photo stands for the person; the workspace keeps its emblem.
+    assert identity["favicon"] == _FIRST_EMBLEM
     assert identity["icon_data_uri"] is None
 
 
@@ -181,19 +179,14 @@ def test_initials_change_is_fresh_on_next_read(env, root):
     assert _personal()["initial"] == "JS"
 
 
-def test_avatar_replace_and_removal_are_fresh(env, root):
+def test_the_photo_never_becomes_the_icon_of_the_workspace(env, root):
     _store_identity(env, root, name="Jordan Sample")
-    personal_profile.set_avatar(_ATT_A)
-    assert _personal()["favicon"] == _AVATAR_A
-    # Replace.
-    personal_profile.set_avatar(_ATT_B)
-    assert _personal()["favicon"] == _AVATAR_B
-    # Remove → back to initials, no branding left behind.
-    personal_profile.clear_avatar()
-    identity = _personal()
-    assert identity["favicon"] is None
-    assert identity["icon_data_uri"] is None
-    assert identity["initial"] == "JS"
+    for change in (lambda: personal_profile.set_avatar(_ATT_A), personal_profile.clear_avatar):
+        change()
+        identity = _personal()
+        assert identity["favicon"] == _FIRST_EMBLEM
+        assert identity["icon_data_uri"] is None
+        assert identity["initial"] == "JS"
 
 
 # ── unrelated org identities are not invalidated ───────────────

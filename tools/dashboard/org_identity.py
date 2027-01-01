@@ -22,6 +22,7 @@ from __future__ import annotations
 import functools
 
 import hashlib
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -170,13 +171,15 @@ def resolve_org_identity(slug: str | None) -> dict[str, Any]:
     # profile overlay — so its own generation joins the key for that slug only.
     # Every other slug passes ``0``, leaving their cache entries untouched when
     # the Personal profile changes.
-    personal_gen = _personal_generation if slug == PERSONAL_SLUG else 0
+    # A change made on another of the person's computers moves no counter here,
+    # so that entry is also built again after half a minute.
+    personal_gen = (_personal_generation, int(time.monotonic() // 30)) if slug == PERSONAL_SLUG else 0
     return dict(_identity_cached(
         slug, workspace_settings.overrides_generation(), personal_gen))
 
 
 @lru_cache(maxsize=256)
-def _identity_cached(slug: str, _generation: int, _personal_gen: int = 0) -> dict[str, Any]:
+def _identity_cached(slug: str, _generation: int, _personal_gen: Any = 0) -> dict[str, Any]:
     """Build one org's identity. ``_generation`` participates in the cache key
     only — see :func:`agents.workspace_settings.overrides_generation`.
     ``_personal_gen`` is the Personal-profile generation (see
@@ -259,20 +262,21 @@ def _overlay_personal_profile(identity: dict[str, Any]) -> None:
         (``name``/``P``/no-avatar).
       * A personal identity — either the service's unpersisted root-name
         baseline or a stored profile row — replaces ``name`` with the effective
-        display name (when present), ``initial`` with the explicit-or-derived
-        Personal initials (when present), and, when a photo is set, ``favicon``
-        with the photo's same-origin attachment URL (``icon_data_uri`` stays
-        ``None``: the Personal photo is the attachment, never an inline icon).
+        display name (when present) and ``initial`` with the explicit-or-derived
+        Personal initials (when present).
 
-    Slug, color, byline, ``resolved``, and every other field are preserved. When
-    the avatar is absent or removed, no unrelated branding is cleared and the
-    effective Personal initials render. A read never writes (the service's
+      * ``favicon`` is the emblem of the person's workspace (personal_emblem),
+        never their photo: the photo stands for the person, and beside it the
+        two could not be told apart (operator, 2027-01-01).
+
+    Slug, color, byline, ``resolved``, and every other field are preserved. A read never writes (the service's
     baseline is unpersisted), and any failure degrades to the base identity so a
     profile-store hiccup can never break host-session rendering.
     """
     try:
-        from tools.dashboard import personal_profile
+        from tools.dashboard import personal_emblem, personal_profile
 
+        identity["favicon"] = personal_emblem.picture(personal_emblem.read())
         effective = personal_profile.get_effective_profile()
         if effective is None:
             return
@@ -284,9 +288,6 @@ def _overlay_personal_profile(identity: dict[str, Any]) -> None:
         )
         if initials:
             identity["initial"] = initials
-        avatar = personal_profile.avatar_url(effective.get("avatar_attachment_id"))
-        if avatar:
-            identity["favicon"] = avatar
     except Exception:  # pragma: no cover - defensive
         # A profile-store read failure must never break identity resolution for
         # host sessions; fall back to the base ``personal`` identity.
