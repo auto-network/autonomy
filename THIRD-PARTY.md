@@ -12,6 +12,7 @@ keep their own licences. Whoever passes Autonomy on keeps their notices.
 | DOMPurify | `tools/dashboard/static/vendor/` | Apache-2.0 or MPL-2.0 |
 | noVNC, with pako | `tools/dashboard/static/vendor/novnc-1.5.0/` | MPL-2.0; pako MIT |
 | OpenPGP.js | `tools/dashboard/static/vendor/` | LGPL-3.0; its source: <https://github.com/openpgpjs/openpgpjs/tree/v6.3.1> |
+| Phosphor Icons 2.1.1 (icons of one's own workspace, and of the totals on the Sessions page) | `tools/dashboard/static/emblems/`, `tools/dashboard/templates/pages/sessions.html` | MIT |
 | Newsreader, Hanken Grotesk, Bricolage Grotesque (typefaces) | `tools/dashboard/plugins/summary/page/fonts/` | SIL Open Font License 1.1 |
 | Kernel configuration of Firecracker's tests, and one made from it | `tools/fleet/firecracker/kernel/*.config` | Firecracker: Apache-2.0 |
 | Pictures of the task cards | `tools/dashboard/plugins/summary/page/pictures/` | Made with FLUX, a model by Black Forest Labs. Not under the MIT License: they may be passed on with Autonomy, but not used to train AI models, and the data about their origin stays in the files |

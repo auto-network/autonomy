@@ -267,7 +267,7 @@ def _overlay_personal_profile(identity: dict[str, Any]) -> None:
 
       * ``favicon`` is the emblem of the person's workspace (personal_emblem).
         It is their photo only when they chose that: the photo stands for the
-        person, and the two are to be told apart (operator, 2027-01-01).
+        person, and the two are to be told apart.
 
     Slug, color, byline, ``resolved``, and every other field are preserved. A read never writes (the service's
     baseline is unpersisted), and any failure degrades to the base identity so a
