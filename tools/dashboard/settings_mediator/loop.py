@@ -288,11 +288,21 @@ def _resolve_row_or_none(set_id: str, key: str, org: str | None) -> Row | None:
     the event represents a delete operation — handlers don't fire on
     deletes (matches the pre-collapse mediator's behavior).
     """
-    members = settings_ops.read_set(set_id, org=org, peers=[], key_equals=key)
-    for m in members.members:
-        if m.key == key:
-            return _resolved_to_row(m)
-    return None
+    member = own_row(set_id, key, org)
+    return None if member is None else _resolved_to_row(member)
+
+
+def own_row(set_id: str, key: str, org: str | None) -> ResolvedSetting | None:
+    """The row under *key* in *org* written by this computer's own member.
+
+    What a handler sends into a session comes from these rows, and another
+    member's row under the same key is never one of them, also where this
+    member has none."""
+    from tools.dashboard.link_rows import is_mine, mine_first, own_persona
+
+    own = own_persona(org)
+    members = settings_ops.read_set(set_id, org=org, peers=[], key_equals=key, **mine_first(own)).members
+    return next((m for m in members if m.key == key and is_mine(m, own)), None)
 
 
 # ── Event dispatch ───────────────────────────────────────────────────

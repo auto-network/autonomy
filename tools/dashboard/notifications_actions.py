@@ -42,8 +42,7 @@ from tools.dashboard.notifications_settings import (
     ASK_VOTE_SET_ID,
     SESSION_ASK_SET_ID,
 )
-from tools.dashboard.settings_mediator import register_action_decorator
-from tools.graph import settings_ops
+from tools.dashboard.settings_mediator import own_row, register_action_decorator
 
 
 logger = logging.getLogger("notifications_actions")
@@ -59,7 +58,7 @@ _ENVELOPE_KIND = _REFRESH_ENVELOPE_KIND
 
 
 def _resolve_session_ask(ask_id: str, *, org: str | None):
-    """Return the SessionAsk row keyed by *ask_id* or None.
+    """Return this member's own SessionAsk row keyed by *ask_id* or None.
 
     ``org`` is threaded from the originating row's org so the
     dependent SessionAsk lookup stays scoped to the same DB as the
@@ -69,11 +68,7 @@ def _resolve_session_ask(ask_id: str, *, org: str | None):
     cross-pollinate ask previews across orgs in any future multi-org
     deployment — see auto-dcegc.
     """
-    members = settings_ops.read_set(SESSION_ASK_SET_ID, org=org, peers=[])
-    for m in members.members:
-        if m.key == ask_id:
-            return m
-    return None
+    return own_row(SESSION_ASK_SET_ID, ask_id, org)
 
 
 def _ask_preview(ask_row) -> str:
