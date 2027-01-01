@@ -179,7 +179,7 @@ def test_initials_change_is_fresh_on_next_read(env, root):
     assert _personal()["initial"] == "JS"
 
 
-def test_the_photo_never_becomes_the_icon_of_the_workspace(env, root):
+def test_the_photo_is_not_the_icon_of_the_workspace_by_itself(env, root):
     _store_identity(env, root, name="Jordan Sample")
     for change in (lambda: personal_profile.set_avatar(_ATT_A), personal_profile.clear_avatar):
         change()
@@ -229,3 +229,14 @@ def test_shared_org_and_unknown_unaffected_by_personal_generation(env, root):
     assert org_identity.resolve_org_identity(None) == unknown_before
     # And no personal fields ever leaked into a non-personal identity.
     assert "personal" not in shared_before["slug"]
+
+
+def test_the_photo_is_the_icon_once_chosen_and_a_new_one_follows(env, root):
+    _store_identity(env, root, name="Jordan Sample")
+    personal_profile.set_avatar(_ATT_A)
+    personal_emblem.write({"icon": "photo"})
+    assert _personal()["favicon"] == f"/api/attachment/{_ATT_A}?org=personal"
+    personal_profile.set_avatar(_ATT_A.replace("a", "b"))
+    assert _personal()["favicon"] == f"/api/attachment/{_ATT_A.replace('a', 'b')}?org=personal"
+    personal_profile.clear_avatar()
+    assert _personal()["favicon"] == _FIRST_EMBLEM

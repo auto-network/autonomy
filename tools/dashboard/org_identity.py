@@ -265,9 +265,9 @@ def _overlay_personal_profile(identity: dict[str, Any]) -> None:
         display name (when present) and ``initial`` with the explicit-or-derived
         Personal initials (when present).
 
-      * ``favicon`` is the emblem of the person's workspace (personal_emblem),
-        never their photo: the photo stands for the person, and beside it the
-        two could not be told apart (operator, 2027-01-01).
+      * ``favicon`` is the emblem of the person's workspace (personal_emblem).
+        It is their photo only when they chose that: the photo stands for the
+        person, and the two are to be told apart (operator, 2027-01-01).
 
     Slug, color, byline, ``resolved``, and every other field are preserved. A read never writes (the service's
     baseline is unpersisted), and any failure degrades to the base identity so a
@@ -276,7 +276,7 @@ def _overlay_personal_profile(identity: dict[str, Any]) -> None:
     try:
         from tools.dashboard import personal_emblem, personal_profile
 
-        identity["favicon"] = personal_emblem.picture(personal_emblem.read())
+        identity["favicon"] = personal_emblem.shown()
         effective = personal_profile.get_effective_profile()
         if effective is None:
             return

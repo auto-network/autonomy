@@ -21,7 +21,7 @@ def test_a_tap_chooses_and_saves(h, screen):  # noqa: F811
             return true;
         """)
         ab_eval("window.__kept = null; window.__ask = setInterval(function () { fetch('/api/personal/emblem').then(function (r) { return r.json(); }).then(function (k) { window.__kept = k; }); }, 100); return true;")
-        kept = ab_eval_until("return window.__kept;", lambda k: k == {"icon": "anchor-simple", "color": "violet"})
+        kept = ab_eval_until("return window.__kept && {icon: window.__kept.icon, color: window.__kept.color};", lambda k: k == {"icon": "anchor-simple", "color": "violet"})
         assert kept == {"icon": "anchor-simple", "color": "violet"}
         pressed = ab_eval("return Array.from(document.querySelectorAll('.emb [aria-pressed=\"true\"]')).map(function (b) { return b.dataset.testid; }).sort();")
         assert pressed == ["emblem-anchor-simple", "emblem-color-violet"]

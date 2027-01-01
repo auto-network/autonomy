@@ -540,7 +540,7 @@
         });
       },
       // The icon of one's own workspace: a tap chooses and saves (personal_emblem.py).
-      profEmblem: { icon: '', color: '' }, profEmblems: null, profEmblemError: '', _emblemTap: 0, _emblemSaves: Promise.resolve(),
+      profEmblem: { icon: '', color: '', photo: '' }, profEmblems: null, profEmblemError: '', _emblemTap: 0, _emblemSaves: Promise.resolve(),
       profLoadEmblem: function () {
         var self = this;
         self.profEmblemError = '';
@@ -562,7 +562,7 @@
         // One after the other, so that the last tap is also the last one saved.
         self._emblemSaves = self._emblemSaves.then(function () {
           if (self._emblemTap !== tap) return null;
-          return json('/api/personal/emblem', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mine) }).then(function (r) {
+          return json('/api/personal/emblem', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ icon: mine.icon, color: mine.color }) }).then(function (r) {
             if (!r.ok) throw new Error();
             root.dispatchEvent(new CustomEvent('orgs:changed'));
             return self.loadOrgs();

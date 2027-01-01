@@ -304,15 +304,20 @@
           <div x-show="profPage && profPage.kind === 'emblem'" class="px-4 pt-4 pb-10 emb" data-testid="identity-emblem">
             <div class="emb-see" aria-hidden="true">
               <b class="section-title">Sessions</b>
-              <svg viewBox="0 0 256 256" class="emb-mark" :class="profEmblemNow().color.ground ? 'has-ground' : ''" :style="'background:' + (profEmblemNow().color.ground || 'none') + ';color:' + profEmblemNow().color.ink"><path :d="profEmblemNow().path"/></svg>
+              <img x-show="profEmblem.icon === 'photo'" x-cloak :src="profEmblem.photo" alt="" class="emb-photo">
+              <svg x-show="profEmblem.icon !== 'photo'" viewBox="0 0 256 256" class="emb-mark" :class="profEmblemNow().color.ground ? 'has-ground' : ''" :style="'background:' + (profEmblemNow().color.ground || 'none') + ';color:' + profEmblemNow().color.ink"><path :d="profEmblemNow().path"/></svg>
               <template x-for="o in profOrgs.filter(function (x) { return !x.personal; }).slice(0, 3)" :key="o.slug"><span class="emb-org" :style="profFavicon(o) ? '' : 'background:' + (o.color || '#4b5563')"><img x-show="profFavicon(o)" :src="o.favicon || ''" alt=""><span x-show="!profFavicon(o)" x-text="o.initial"></span></span></template>
             </div>
             <div class="emb-colors" role="group" aria-label="Color">
               <template x-for="c in profEmblemColors" :key="c.id">
-                <button type="button" @click="profChooseEmblem({ color: c.id })" :aria-pressed="String(profEmblem.color === c.id)" :aria-label="c.id[0].toUpperCase() + c.id.slice(1)" :data-testid="'emblem-color-' + c.id"><i :class="c.ground ? '' : 'is-plain'" :style="c.ground ? 'background:' + c.ground : ''"></i></button>
+                <button type="button" :disabled="profEmblem.icon === 'photo'" @click="profChooseEmblem({ color: c.id })" :aria-pressed="String(profEmblem.icon !== 'photo' && profEmblem.color === c.id)" :aria-label="c.id[0].toUpperCase() + c.id.slice(1)" :data-testid="'emblem-color-' + c.id"><i :class="c.ground ? '' : 'is-plain'" :style="c.ground ? 'background:' + c.ground : ''"></i></button>
               </template>
             </div>
             <p x-show="profEmblemError" x-cloak class="mt-2 text-sm text-red-300" role="alert" data-testid="emblem-error" x-text="profEmblemError"></p>
+            <div x-show="profEmblem.photo" x-cloak>
+              <h3>Your photo</h3>
+              <div class="emb-grid"><button type="button" @click="profChooseEmblem({ icon: 'photo' })" :aria-pressed="String(profEmblem.icon === 'photo')" aria-label="Your photo" data-testid="emblem-photo"><img :src="profEmblem.photo" alt="" class="emb-photo"></button></div>
+            </div>
             <template x-for="g in (profEmblems || { groups: [] }).groups" :key="g.group">
               <div>
                 <h3 x-text="g.group"></h3>

@@ -21,6 +21,7 @@ def rows(monkeypatch):
         assert (set_id, org) == ("dashboard.personal.emblem", "personal")
         kept[key] = row
     monkeypatch.setattr(settings_ops, "write_by_key", write)
+    monkeypatch.setattr(personal_emblem, "photo", lambda: "")
     return kept
 
 
@@ -31,7 +32,7 @@ def client(rows, monkeypatch):
 
 
 def test_the_fingerprint_stands_there_until_one_is_chosen(client):
-    assert client.get("/api/personal/emblem").json() == {"icon": "fingerprint", "color": "plain"}
+    assert client.get("/api/personal/emblem").json() == {"icon": "fingerprint", "color": "plain", "photo": ""}
 
 
 def test_icon_and_color_are_chosen_one_by_one_and_the_organization_shows_them(client):
@@ -49,7 +50,7 @@ def test_anything_else_is_refused_and_nothing_is_kept(client, rows, body):
 
 def test_an_icon_that_this_version_does_not_know_shows_as_the_first(client, rows):
     rows["mine"] = {"icon": "from-tomorrow", "color": "glitter"}
-    assert client.get("/api/personal/emblem").json() == {"icon": "fingerprint", "color": "plain"}
+    assert client.get("/api/personal/emblem").json() == {"icon": "fingerprint", "color": "plain", "photo": ""}
 
 
 def test_only_the_person_at_the_dashboard(rows, monkeypatch):
@@ -69,3 +70,13 @@ def test_every_icon_in_every_color_is_a_picture():
             image = personal_emblem.picture({"icon": icon, "color": color})
             ElementTree.fromstring(unquote(image.removeprefix("data:image/svg+xml,")))
             assert not set(image) & set('"<>#')
+
+
+def test_the_photo_can_be_chosen_while_there_is_one(client, rows, monkeypatch):
+    assert client.put("/api/personal/emblem", json={"icon": "photo"}).status_code == 400 and not rows
+    monkeypatch.setattr(personal_emblem, "photo", lambda: "/api/attachment/me?org=personal")
+    assert client.get("/api/personal/emblem").json()["photo"] == "/api/attachment/me?org=personal"
+    assert client.put("/api/personal/emblem", json={"icon": "photo"}).status_code == 200
+    assert personal_emblem.shown() == "/api/attachment/me?org=personal"
+    monkeypatch.setattr(personal_emblem, "photo", lambda: "")      # the photo is removed: the first icon again
+    assert personal_emblem.shown() == personal_emblem.picture(personal_emblem.library()["default"])
