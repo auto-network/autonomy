@@ -10922,6 +10922,77 @@ def _launch_keep_pane(tmux_name: str) -> list[str]:
     return [";", "set-option", "-t", tmux_route.exact(tmux_name), "remain-on-exit", "on"]
 
 
+def _delete_launch_buffer(name: str) -> None:
+    try:
+        subprocess.run(["tmux", "delete-buffer", "-b", name], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("tmux launch buffer cleanup failed", exc_info=True)
+
+
+def _start_launch_pane(tmux_name: str, cmd_str: str, run_dir, *, deadline: float) -> str:
+    """Pass the command through the pane server's memory, never through argv."""
+    name = "autonomy-launch-" + uuid.uuid4().hex
+    timeout = _remaining_step_timeout(deadline, "launching")
+    # Start the pane first so that this also works with a fresh tmux server.
+    # The wait signal follows load-buffer on the same server command queue.
+    # Only the short buffer name crosses argv. Keep any workspace literals
+    # out of the shared data volume, and delete the buffer before execution.
+    command = (
+        f"launch=$(timeout {timeout:.3f} tmux wait-for {name} && "
+        f"tmux save-buffer -b {name} - && printf x) || "
+        f"{{ tmux delete-buffer -b {name} 2>/dev/null; "
+        "echo 'Could not read the session launch command from tmux.' >&2; exit 1; }; "
+        f'tmux delete-buffer -b {name} || exit 1; eval "${{launch%x}}"'
+    )
+    env = {**os.environ, "TERM": "xterm-256color"}
+    result = subprocess.run(
+        ["tmux", "new-session", "-d", "-s", tmux_name, "-x", "120", "-y", "40",
+         command, *_launch_keep_pane(tmux_name)],
+        env=env, capture_output=True, timeout=timeout,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"tmux creation failed: {result.stderr.decode().strip()}")
+    try:
+        result = subprocess.run(
+            ["tmux", "load-buffer", "-b", name, "-", ";", "wait-for", "-S", name],
+            input=_record_exit(cmd_str, run_dir).encode(),
+            env=env, capture_output=True,
+            timeout=_remaining_step_timeout(deadline, "launching"),
+        )
+        if result.returncode != 0:
+            raise RuntimeError("Could not send the session launch command to tmux.")
+    except BaseException:
+        _delete_launch_buffer(name)
+        # Wake the pane without a buffer so it can show the failure now.
+        try:
+            subprocess.run(["tmux", "wait-for", "-S", name], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+    return name
+
+
+def _launch_container_in_pane(tmux_name: str, cmd_str: str, run_dir, *, deadline: float) -> None:
+    buffer_name = _start_launch_pane(tmux_name, cmd_str, run_dir, deadline=deadline)
+    try:
+        tmux_route.record_created(tmux_name)
+        for option, value in (
+            ("set-clipboard", "on"),
+            ("mouse", "on"),
+            ("allow-passthrough", "on"),
+        ):
+            subprocess.run(
+                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, option, value),
+                capture_output=True,
+                timeout=_remaining_step_timeout(deadline, "launching"),
+            )
+        # A successful tmux spawn does not prove that Docker started.
+        _verify_container_started(tmux_name=tmux_name, deadline=deadline)
+        _release_launch_pane(tmux_name)
+    finally:
+        _delete_launch_buffer(buffer_name)
+
+
 def _release_launch_pane(tmux_name: str) -> None:
     """The container is up: from here a harness exit ends the tmux session
     as it always has."""
@@ -12277,38 +12348,7 @@ def _run_project_session_start(job: LifecycleJob, writer: SessionLifecycleStateW
                                      f"launch_session failed for project '{proj.id}'",
                                      proj.session_runtime)
 
-        tmux_cmd = [
-            "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120",
-            "-y", "40", _record_exit(cmd_str, run_dir), *_launch_keep_pane(tmux_name),
-        ]
-        result = subprocess.run(
-            tmux_cmd,
-            env={**os.environ, "TERM": "xterm-256color"},
-            capture_output=True,
-            timeout=_remaining_step_timeout(launch_deadline, "launching"),
-        )
-        if result.returncode != 0:
-            stderr = result.stderr.decode().strip()
-            raise RuntimeError(f"tmux creation failed: {stderr}")
-        tmux_route.record_created(tmux_name)
-        for opt, val in (
-            ("set-clipboard", "on"),
-            ("mouse", "on"),
-            ("allow-passthrough", "on"),
-        ):
-            subprocess.run(
-                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, opt, val),
-                capture_output=True,
-                timeout=_remaining_step_timeout(launch_deadline, "launching"),
-            )
-
-        # Fail fast if docker produced no container (bad mount / OCI init
-        # error): the tmux spawn alone proves nothing.
-        _verify_container_started(
-            tmux_name=tmux_name,
-            deadline=launch_deadline,
-        )
-        _release_launch_pane(tmux_name)
+        _launch_container_in_pane(tmux_name, cmd_str, run_dir, deadline=launch_deadline)
 
         phase = "setup"
         writer.set_state(tmux_name, "setup")
@@ -12622,37 +12662,7 @@ def _run_session_resume_start(job: LifecycleJob, writer: SessionLifecycleStateWr
                         stale, tmux_name, exc_info=True,
                     )
 
-        tmux_cmd = [
-            "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120", "-y", "40",
-            _record_exit(cmd_str, run_dir), *_launch_keep_pane(tmux_name),
-        ]
-        result = subprocess.run(
-            tmux_cmd,
-            env={**os.environ, "TERM": "xterm-256color"},
-            capture_output=True,
-            timeout=_remaining_step_timeout(launch_deadline, "launching"),
-        )
-        if result.returncode != 0:
-            stderr = result.stderr.decode().strip()
-            raise RuntimeError(f"tmux creation failed: {stderr}")
-        tmux_route.record_created(tmux_name)
-        for opt, val in (
-            ("set-clipboard", "on"),
-            ("mouse", "on"),
-            ("allow-passthrough", "on"),
-        ):
-            subprocess.run(
-                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, opt, val),
-                capture_output=True,
-                timeout=_remaining_step_timeout(launch_deadline, "launching"),
-            )
-        # Fail fast if docker produced no container (bad mount / OCI init
-        # error): the tmux spawn alone proves nothing.
-        _verify_container_started(
-            tmux_name=tmux_name,
-            deadline=launch_deadline,
-        )
-        _release_launch_pane(tmux_name)
+        _launch_container_in_pane(tmux_name, cmd_str, run_dir, deadline=launch_deadline)
 
         phase = "setup"
         writer.set_state(tmux_name, "setup")
@@ -12790,37 +12800,7 @@ def _run_simple_session_start(job: LifecycleJob, writer: SessionLifecycleStateWr
             raise _no_launch_command(cfg, cfg.get("harness"),
                                      f"failed to build launch command for '{tmux_name}'")
 
-        tmux_cmd = [
-            "tmux", "new-session", "-d", "-s", tmux_name, "-x", "120", "-y", "40",
-            _record_exit(cmd_str, run_dir), *_launch_keep_pane(tmux_name),
-        ]
-        result = subprocess.run(
-            tmux_cmd,
-            env={**os.environ, "TERM": "xterm-256color"},
-            capture_output=True,
-            timeout=_remaining_step_timeout(launch_deadline, "launching"),
-        )
-        if result.returncode != 0:
-            stderr = result.stderr.decode().strip()
-            raise RuntimeError(f"tmux creation failed: {stderr}")
-        tmux_route.record_created(tmux_name)
-        for opt, val in (
-            ("set-clipboard", "on"),
-            ("mouse", "on"),
-            ("allow-passthrough", "on"),
-        ):
-            subprocess.run(
-                tmux_route.argv(tmux_name, "set-option", "-t", tmux_name, opt, val),
-                capture_output=True,
-                timeout=_remaining_step_timeout(launch_deadline, "launching"),
-            )
-        # Fail fast if docker produced no container (bad mount / OCI init
-        # error): the tmux spawn alone proves nothing.
-        _verify_container_started(
-            tmux_name=tmux_name,
-            deadline=launch_deadline,
-        )
-        _release_launch_pane(tmux_name)
+        _launch_container_in_pane(tmux_name, cmd_str, run_dir, deadline=launch_deadline)
 
         if loop is not None and loop.is_running():
             coro = session_monitor.register(

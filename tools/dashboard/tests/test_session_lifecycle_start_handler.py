@@ -1,6 +1,6 @@
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -567,6 +567,8 @@ def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
     calls = {"tmux": [], "inject": [], "launch": [], "verify": []}
 
     def fake_subprocess_run(cmd, **kwargs):
+        if cmd[:2] == ["tmux", "load-buffer"]:
+            calls["staged_command"] = kwargs["input"].decode()
         calls["tmux"].append((cmd, kwargs))
         return SimpleNamespace(returncode=0, stderr=b"")
 
@@ -622,10 +624,12 @@ def test_resume_start_handler_host_kind_runs_to_running(monkeypatch, tmp_path):
     spawn_cmd = calls["tmux"][0][0]
     assert spawn_cmd == [
         "tmux", "new-session", "-d", "-s", "host-life", "-x", "120", "-y", "40",
-        server._record_exit("docker run host-terminal", run_dir),
+        spawn_cmd[9],
         # Keep the pane if docker run dies at once, so its error is captured.
         ";", "set-option", "-t", "=host-life:", "remain-on-exit", "on",
     ]
+    assert calls["staged_command"] == server._record_exit("docker run host-terminal", run_dir)
+    assert any(cmd[:2] == ["tmux", "delete-buffer"] for cmd, _ in calls["tmux"])
     # Released once the container is verified: a harness exit ends the session.
     assert any(
         cmd[-4:] == ["-t", "=host-life:", "remain-on-exit", "off"] for cmd, _ in calls["tmux"]

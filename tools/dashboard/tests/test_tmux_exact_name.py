@@ -1,5 +1,6 @@
 """A command for a session finds the session of exactly that name, on a real
 tmux server of its own."""
+import shlex
 import shutil
 import subprocess
 import time
@@ -70,3 +71,62 @@ def test_the_option_chained_to_a_launch_is_set_on_the_new_session(tmux):
     assert "on" in tmux("show-options", "-t", f"={GONE}:", "remain-on-exit").stdout + tmux(
         "show-options", "-w", "-t", f"={GONE}:", "remain-on-exit").stdout
     assert "on" not in tmux("show-options", "-w", "-t", f"={RUNNING}:", "remain-on-exit").stdout
+
+def test_long_launch_and_resume_keep_pane_output_and_exit(tmux, tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    staged = []
+    literal = "synthetic-private-value 'quoted' $NAME `echo unwanted` $(echo unwanted) \" double\nsecond line"
+    print_value = "sleep 0.1; printf '%s\\n' " + shlex.quote(literal) + " >&2; "
+
+    def pane_output():
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            pane = tmux("display-message", "-pt", f"={GONE}:", "#{pane_dead}")
+            if pane.stdout.strip() == "1":
+                return tmux("capture-pane", "-p", "-S", "-", "-t", f"={GONE}:").stdout
+            time.sleep(0.02)
+        pytest.fail(f"pane did not exit: {pane}")
+
+    assert tmux(
+        "new-session", "-d", "-s", GONE, "-x", "120", "-y", "40",
+        print_value + "exit 0", *srv._launch_keep_pane(GONE),
+    ).returncode == 0
+    expected = pane_output().splitlines()[:2]
+    assert expected == literal.splitlines()
+    assert tmux("kill-session", "-t", GONE).returncode == 0
+    for code in (0, 23, 0):
+        command = "#" + "x" * 200_000 + "\n" + print_value + f"sh -c 'exit {code}'"
+        name = srv._start_launch_pane(GONE, command, run_dir, deadline=time.monotonic() + 5)
+        staged.append(name)
+        assert pane_output().splitlines()[:2] == expected
+        assert (run_dir / ".exit").read_text().splitlines()[-1].split()[0] == str(code)
+        assert tmux("save-buffer", "-b", name, "-").returncode != 0
+        assert tmux("kill-session", "-t", GONE).returncode == 0
+
+    assert len(set(staged)) == 3
+    assert list(run_dir.iterdir()) == [run_dir / ".exit"]
+    assert literal.split()[0] not in (run_dir / ".exit").read_text()
+
+
+def test_missing_launch_buffer_leaves_error_in_pane(tmux, tmp_path, monkeypatch):
+    real = subprocess.run
+
+    def drop_buffer(argv, **kwargs):
+        if argv[:2] == ["tmux", "load-buffer"]:
+            kwargs.pop("input")
+            argv = ["tmux", "wait-for", "-S", argv[3]]
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", drop_buffer)
+    command = "touch " + shlex.quote(str(tmp_path / "unexpected-launch"))
+    srv._start_launch_pane(GONE, command, tmp_path, deadline=time.monotonic() + 5)
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        screen = tmux("capture-pane", "-p", "-S", "-", "-t", f"={GONE}:").stdout
+        if "Could not read the session launch command from tmux." in screen:
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"missing launch buffer did not leave a pane error: {screen}")
+    assert not (tmp_path / "unexpected-launch").exists()
