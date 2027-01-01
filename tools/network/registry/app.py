@@ -857,7 +857,7 @@ def create_app(
     visits_room = Room(store, abuse_limiter)
     app.state.room = visits_room
     totals = NetworkTotals(hub, store, metrics, now_fn, relay=relay_name, path=db_path,
-                           ours=has_grant, room=visits_room)
+                           ours=has_grant, room=visits_room, host_routes=host_routes)
     app.state.totals = totals
     from .pair_rate import ORG_RATE
     from .usage import KEEP_DAYS, OrgUsage

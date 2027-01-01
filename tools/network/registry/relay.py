@@ -1511,6 +1511,9 @@ class HostRoutes:
         self._leases: Dict[str, _HostLease] = {}
         self._by_host: Dict[str, str] = {}
 
+    def active_count(self, now: int) -> int:
+        return sum(lease.expires_at >= now for lease in self._leases.values())
+
     def _live(self, reservation: str) -> Optional[_HostLease]:
         lease = self._leases.get(reservation)
         if lease is None:

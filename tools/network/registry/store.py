@@ -492,6 +492,9 @@ CREATE TABLE IF NOT EXISTS network_totals (
     minutes_up       INTEGER NOT NULL DEFAULT 0,
     visits_peak      INTEGER NOT NULL DEFAULT 0,
     visits_limit     INTEGER NOT NULL DEFAULT 0,
+    connections_peak INTEGER,
+    memory_available_min_bytes INTEGER,
+    domains_active_peak INTEGER,
     PRIMARY KEY (hour, relay)
 );
 
@@ -735,6 +738,9 @@ class RegistryStore:
             if column not in counted:
                 self._conn.execute(
                     f"ALTER TABLE network_totals ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        for column in ('connections_peak', 'memory_available_min_bytes', 'domains_active_peak'):
+            if column not in counted:
+                self._conn.execute(f"ALTER TABLE network_totals ADD COLUMN {column} INTEGER")
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(orgs)")}
         if "policy_epoch" not in cols:
             self._conn.execute(
@@ -961,17 +967,20 @@ class RegistryStore:
             "SELECT COUNT(*) FROM orgs WHERE expires_at >= ?", (now,)).fetchone()[0]
 
     @_locked
-    def add_network_totals(self, hour: int, relay: str, *, highest: dict, added: dict) -> None:
+    def add_network_totals(self, hour: int, relay: str, *, highest: dict, added: dict,
+                           lowest: dict | None = None) -> None:
         """Raise *highest* columns to at least the given values and add *added*
         to theirs, in the row of *hour*."""
-        columns = [*highest, *added]
-        updates = [f"{c} = MAX({c}, excluded.{c})" for c in highest] \
+        lowest = lowest or {}
+        columns = [*highest, *added, *lowest]
+        updates = [f"{c} = MAX(COALESCE({c}, excluded.{c}), excluded.{c})" for c in highest] \
             + [f"{c} = {c} + excluded.{c}" for c in added]
+        updates += [f"{c} = MIN(COALESCE({c}, excluded.{c}), excluded.{c})" for c in lowest]
         self._conn.execute(
             f"INSERT INTO network_totals (hour, relay, {', '.join(columns)})"
             f" VALUES ({', '.join('?' * (len(columns) + 2))})"
             f" ON CONFLICT(hour, relay) DO UPDATE SET {', '.join(updates)}",
-            (hour, relay, *highest.values(), *added.values()))
+            (hour, relay, *highest.values(), *added.values(), *lowest.values()))
         self._conn.commit()
 
     @_locked

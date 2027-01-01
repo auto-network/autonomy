@@ -75,6 +75,9 @@ def test_backup_job_creates_verified_snapshot_and_success_marker(
     assert "snapshot=abc123" in result.stdout
     assert "bearer-must-not-be-logged" not in result.stdout + result.stderr
     assert (tmp_path / "status/last-success").read_text().endswith(" abc123\n")
+    (record,) = (tmp_path / "status").glob("run-*")
+    _, result_code, duration = record.read_text().split()
+    assert result_code == "0" and int(duration) >= 0
 
 
 def test_partial_upload_cannot_replace_last_success(tmp_path: Path) -> None:
@@ -97,6 +100,9 @@ def test_partial_upload_cannot_replace_last_success(tmp_path: Path) -> None:
     result = _run_backup(tmp_path, database, credentials, restic)
 
     assert result.returncode == 7
+    (record,) = status.glob("run-*")
+    _, result_code, duration = record.read_text().split()
+    assert result_code == "7" and int(duration) >= 0
     assert marker.read_text() == "2026-08-13T00:00:00Z known-good\n"
     assert "secret-key" not in result.stdout + result.stderr
 

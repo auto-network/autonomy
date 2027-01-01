@@ -36,6 +36,7 @@ import hmac
 import json
 import logging
 import secrets
+from pathlib import Path
 
 from . import disk
 from .names import is_person
@@ -57,6 +58,37 @@ SHARED_BUNDLES_LOW = 3 * 1024 * 1024 * 1024
 DISK_USED_LOW_PCT = 85
 
 
+MEMORY_LOW_BYTES = 400_000_000
+CONNECTIONS_LOW = 7_000
+
+
+def available_memory() -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def open_https_connections() -> int | None:
+    """Count established TCP sockets with local port 443."""
+    try:
+        ipv4 = Path("/proc/net/tcp").read_text()
+        ipv6 = Path("/proc/net/tcp6")
+        tables = (ipv4, ipv6.read_text() if ipv6.exists() else "")
+    except OSError:
+        return None
+    count = 0
+    for table in tables:
+        for line in table.splitlines()[1:]:
+            fields = line.split()
+            if len(fields) >= 4 and fields[1].endswith(":01BB") and fields[3] == "01":
+                count += 1
+    return count
+
+
 def running_low(store, path: str, room=None) -> list[str]:
     """What is nearly used up: "disk", "mailbox", "visits", or nothing."""
     low = []
@@ -66,6 +98,12 @@ def running_low(store, path: str, room=None) -> list[str]:
         low.append("mailbox")
     if room is not None and room.low():
         low.append("visits")
+    memory = available_memory()
+    if memory is not None and memory < MEMORY_LOW_BYTES:
+        low.append("memory")
+    connections = open_https_connections()
+    if connections is not None and connections >= CONNECTIONS_LOW:
+        low.append("connections")
     return low
 
 
@@ -88,7 +126,8 @@ def joined(store, ours, *, since: int) -> list[dict]:
 
 class NetworkTotals:
     def __init__(self, hub, store, metrics, now_fn, *, relay: str = "relay",
-                 path: str = ":memory:", ours=lambda org: False, room=None):
+                 path: str = ":memory:", ours=lambda org: False, room=None, host_routes=None):
+        self._host_routes = host_routes
         self._hub, self._store, self._metrics = hub, store, metrics
         self._now, self._relay, self._path = now_fn, relay, path
         self._ours, self._room = ours, room
@@ -119,9 +158,16 @@ class NetworkTotals:
         self._machines |= {self._mark(org, machine) for org, machine in live}
         sums = self._metrics.sums()
         added = {name: value - self._before[name] for name, value in sums.items()}
+        memory = available_memory()
+        connections = open_https_connections()
+        capacity = {}
+        if connections is not None:
+            capacity["connections_peak"] = connections
+        if self._host_routes is not None:
+            capacity["domains_active_peak"] = self._host_routes.active_count(now)
         self._store.add_network_totals(
             now // HOUR_S * HOUR_S, self._relay,
-            highest={"orgs_registered": self._store.count_registered_orgs(now=now),
+            highest={**capacity, "orgs_registered": self._store.count_registered_orgs(now=now),
                      "orgs_today": len(self._orgs), "machines_today": len(self._machines),
                      "people_today": len(self._people),
                      "people_new_today": len(self._new_people), "people_peak": len(people),
@@ -130,7 +176,8 @@ class NetworkTotals:
                      "mailbox_shared": self._store.shared_bundle_bytes(),
                      "disk_used_pct": disk.used_pct(self._path),
                      **(self._room.take() if self._room is not None else {})},
-            added={**added, "minutes_up": 1})
+            added={**added, "minutes_up": 1},
+            lowest={"memory_available_min_bytes": memory} if memory is not None else {})
         self._before = sums     # only once they are stored
 
     async def run(self) -> None:

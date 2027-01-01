@@ -252,3 +252,22 @@ def test_ours_and_who_is_left_out_are_counted_only_in_the_bytes(tmp_path, monkey
     assert joined(store, ours, since=today) == [{"day": today, "people": 1, "orgs": 0}]
     assert leave_out(ANNA, "--again") == []
     assert joined(store, ours, since=today) == [{"day": today, "people": 2, "orgs": 0}]
+
+
+@pytest.mark.parametrize(("memory", "connections", "status"), [
+    (399_000_000, 6_999, 503),
+    (401_000_000, 7_001, 503),
+    (401_000_000, 6_999, 200),
+])
+def test_room_checks_host_capacity(client, app, monkeypatch, memory, connections, status):
+    from tools.network.registry import totals
+
+    monkeypatch.setattr(totals, "available_memory", lambda: memory)
+    monkeypatch.setattr(totals, "open_https_connections", lambda: connections)
+    monkeypatch.setattr(totals.disk, "used_pct", lambda path: 0)
+    assert client.get("/healthz/room").status_code == status
+    app.state.totals.sample()
+    (row,) = _rows(app)
+    assert row["memory_available_min_bytes"] == memory
+    assert row["connections_peak"] == connections
+    assert row["domains_active_peak"] == 0

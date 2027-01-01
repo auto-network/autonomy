@@ -6,9 +6,29 @@ set -euo pipefail
 APP_DIR=${APP_DIR:-/opt/autonomy-registry}
 DB_PATH=${REGISTRY_DB_PATH:-/var/lib/autonomy-registry/registry.db}
 STATUS_DIR=${REGISTRY_BACKUP_STATUS_DIR:-/var/lib/autonomy-registry-backup}
-CREDENTIALS_DIR=${CREDENTIALS_DIRECTORY:?systemd credentials are required}
 PYTHON=${PYTHON:-$APP_DIR/venv/bin/python}
 RESTIC=${RESTIC:-/usr/bin/restic}
+
+STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+SECONDS=0
+STAGE=
+install -d -m 0750 "$STATUS_DIR"
+record_run() {
+    local result=$? record
+    trap - EXIT
+    if [[ -n "$STAGE" ]]; then
+        rm -rf -- "$STAGE" || true
+    fi
+    if ! record=$(mktemp "$STATUS_DIR/.run.XXXXXX") ||
+       ! printf '%s %s %s\n' "$STARTED_AT" "$result" "$SECONDS" >"$record" ||
+       ! mv -- "$record" "$STATUS_DIR/run-${record##*.}"; then
+        echo "registry backup: could not record run" >&2
+        if [[ "$result" == 0 ]]; then result=1; fi
+    fi
+    exit "$result"
+}
+trap record_run EXIT
+CREDENTIALS_DIR=${CREDENTIALS_DIRECTORY:?systemd credentials are required}
 
 for name in repository restic-password access-key-id secret-access-key; do
     if [[ ! -s "$CREDENTIALS_DIR/$name" ]]; then
@@ -18,7 +38,6 @@ for name in repository restic-password access-key-id secret-access-key; do
 done
 
 STAGE=$(mktemp -d /tmp/autonomy-registry-backup.XXXXXX)
-trap 'rm -rf -- "$STAGE"' EXIT
 
 "$PYTHON" "$APP_DIR/tools/network/registry/deploy/registry_snapshot.py" create \
     --source "$DB_PATH" \
