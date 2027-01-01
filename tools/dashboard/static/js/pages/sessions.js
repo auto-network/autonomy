@@ -1130,6 +1130,9 @@
       orgsEdges() {
         var row = this.$refs.orgs;
         if (!row) return;
+        // When not all fit, they stand as far apart as makes the last one show by half.
+        var room = row.clientWidth / 44, whole = Math.max(1, Math.floor(room - 0.5));
+        row.style.setProperty('--org-step', (this.orgFilterList.length > room ? row.clientWidth / (whole + 0.5) : 44) + 'px');
         var left = row.scrollLeft > 2, right = row.scrollLeft + row.clientWidth < row.scrollWidth - 2;
         if (left !== this.orgsMore.left || right !== this.orgsMore.right) this.orgsMore = {left: left, right: right};
       },

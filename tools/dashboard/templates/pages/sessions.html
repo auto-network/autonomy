@@ -9,8 +9,8 @@
               data-testid="sessions-view-button">Sessions<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6.300 4 4 4-4"/></svg></button>
     </h2>
     <div class="sessions-orgs" role="group" aria-label="Organization" data-testid="org-filter"
-         :class="{ 'has-one': selectedOrg && !lostOrg, 'is-many': orgFilterList.length > 4, 'more-left': orgsMore.left, 'more-right': orgsMore.right }"
-         x-ref="orgs" @scroll.passive="orgsEdges()" @resize.window="orgsEdges()" x-effect="orgFilterList.length; $nextTick(() => orgsEdges())">
+         :class="{ 'has-one': selectedOrg && !lostOrg, 'more-left': orgsMore.left, 'more-right': orgsMore.right }"
+         x-ref="orgs" @scroll.passive="orgsEdges()" x-init="new ResizeObserver(() => orgsEdges()).observe($el)" x-effect="orgFilterList.length; $nextTick(() => orgsEdges())">
       <template x-for="o in orgFilterList" :key="o.slug">
         <button type="button" @click="pickOrgFilter(o.slug === selectedOrg ? '' : o.slug)" :aria-pressed="String(o.slug === selectedOrg)"
                 :aria-label="o.name" :title="o.name" :data-testid="'org-filter-option-' + o.slug">

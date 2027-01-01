@@ -177,10 +177,9 @@
           mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
 }
 .sessions-orgs::-webkit-scrollbar { display: none; }
-.sessions-orgs.more-left { --fade-l: 22px; }
-.sessions-orgs.more-right { --fade-r: 22px; }
-.sessions-orgs button { flex: 0 0 44px; height: 44px; display: grid; place-items: center; touch-action: pan-x; transition: opacity .2s; }
-.sessions-orgs.is-many button { flex-basis: 51px; }
+.sessions-orgs.more-left { --fade-l: 10px; }
+.sessions-orgs.more-right { --fade-r: 10px; }
+.sessions-orgs button { flex: 0 0 var(--org-step, 44px); height: 44px; display: grid; place-items: center; touch-action: pan-x; transition: opacity .2s; }
 .sessions-orgs span { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; overflow: hidden; background: var(--org); color: #fff; font-size: 13px; line-height: 1; }
 .sessions-orgs span:has(img) { background: none; }
 .sessions-orgs img { width: 100%; height: 100%; object-fit: cover; }

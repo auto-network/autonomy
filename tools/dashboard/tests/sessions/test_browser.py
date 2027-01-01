@@ -754,6 +754,22 @@ class TestTopRow:
             ab_eval(ORGS_BACK)
             ab_raw("set", "viewport", "1440", "900")
 
+    @pytest.mark.parametrize("width", [320, 360, 375, 390, 402, 412, 430, 440, 768])
+    def test_the_next_organization_shows_by_half(self, h, width):
+        ab_raw("set", "viewport", str(width), "844")
+        try:
+            ab_eval(ORGS % 12)
+            shown = ab_eval_until("""
+                var row = document.querySelector('.sessions-orgs'), edge = row.getBoundingClientRect().right;
+                var all = Array.from(row.querySelectorAll('button > span'));
+                if (all.length !== 12 || !row.classList.contains('more-right')) return null;
+                return all.map(function (e) { var r = e.getBoundingClientRect(); return Math.max(0, Math.min(1, (edge - r.left) / r.width)); });
+            """, lambda r: r is not None and any(0.4 < x < 0.6 for x in r))
+            assert shown[0] == 1, shown
+        finally:
+            ab_eval(ORGS_BACK)
+            ab_raw("set", "viewport", "1440", "900")
+
     def test_many_organizations_slide_and_keep_their_place(self, h):
         ab_raw("set", "viewport", "390", "844")
         try:
