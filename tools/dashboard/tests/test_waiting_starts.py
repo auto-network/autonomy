@@ -38,7 +38,9 @@ def world(tmp_path, monkeypatch):
     def went_on(proj, name, **kw):
         w.started.append((name, w.now.config))
         raise RuntimeError("far enough")
-    proj = SimpleNamespace(id="books", name="Books", harness="claude", graph_project="library", image="library/books")
+    proj = SimpleNamespace(
+        id="books", name="Books", harness="claude", graph_project="library", image="library/books", repos=[],
+    )
     monkeypatch.setattr(image_build_worker, "look", look)
     monkeypatch.setattr(server.workspace_settings, "get_workspace", lambda name, org=None: proj)
     monkeypatch.setattr(server.workspace_settings, "_workspaces_in_org", lambda org, **_: {"books": proj})
