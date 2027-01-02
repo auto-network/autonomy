@@ -410,6 +410,55 @@ class TestFallbackChain:
                 await relay.stop()
         asyncio.run(run())
 
+    def test_dials_destination_relay_while_parked_elsewhere(
+        self, root, session_key, session_cert, relay_key, relay_cert, now,
+    ):
+        async def run():
+            source_key = KeyPair.generate()
+            source_cert = issue_cert(
+                root, source_key.public_hex, scope=("tunnel:serve",),
+                org=ORG, subject=Subject("agent", "source-node"),
+                not_before=now - 300, not_after=now + 3600,
+            )
+            destination_key = KeyPair.generate()
+            destination_cert = issue_cert(
+                root, destination_key.public_hex, scope=("relay:serve",),
+                org=ORG, subject=Subject("agent", "destination-relay"),
+                not_before=now - 300, not_after=now + 3600,
+            )
+            ingress = PeerRelay(ORG, root.public_hex, relay_key, relay_cert)
+            destination = PeerRelay(
+                ORG, root.public_hex, destination_key, destination_cert,
+            )
+            async with contextlib.AsyncExitStack() as cleanup:
+                ingress_port = await ingress.start()
+                cleanup.push_async_callback(ingress.stop)
+                destination_port = await destination.start()
+                cleanup.push_async_callback(destination.stop)
+                source = await _park_node(ingress_port, root, source_key, source_cert)
+                cleanup.push_async_callback(_stop_parker, *source)
+                target = await _park_node(destination_port, root, session_key, session_cert)
+                cleanup.push_async_callback(_stop_parker, *target)
+                assert ingress.parked_nodes() == [source_key.public_hex]
+                assert destination.parked_nodes() == [session_key.public_hex]
+
+                destination_url = f"ws://127.0.0.1:{destination_port}"
+                result = await dial_peer(
+                    org=ORG, root_pub=root.public_hex,
+                    target_pub=session_key.public_hex,
+                    direct_addrs=[],
+                    relays=[{"node": destination_key.public_hex,
+                             "relay_url": destination_url}],
+                )
+                async with result.channel as channel:
+                    assert result.path == PATH_PEER_RELAY
+                    assert result.via == destination_url
+                    assert result.attempts == []
+                    await channel.send_message(b"destination relay")
+                    assert await channel.recv_message() == b"destination relay"
+
+        asyncio.run(run())
+
     def test_unauthorized_relay_routed_around(self, root, session_key,
                                               session_cert, relay_key,
                                               relay_cert, imposter_cert):
