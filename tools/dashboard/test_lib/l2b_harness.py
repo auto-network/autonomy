@@ -246,8 +246,8 @@ def rotate_browser_session() -> str:
     """
     close_browser()
     name = os.environ.get("AGENT_BROWSER_SESSION", "pytest-l2b")
-    base, sep, n = name.rpartition("~r")
-    nxt = f"{base}~r{int(n) + 1}" if sep and n.isdigit() else f"{name}~r1"
+    base, sep, n = name.rpartition("-r")
+    nxt = f"{base}-r{int(n) + 1}" if sep and n.isdigit() else f"{name}-r1"
     os.environ["AGENT_BROWSER_SESSION"] = nxt
     return nxt
 

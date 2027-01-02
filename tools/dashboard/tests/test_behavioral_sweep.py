@@ -4966,6 +4966,10 @@ class TestActivityNotificationsTabBehavior:
     @pytest.fixture(scope="class", autouse=True)
     @classmethod
     def checks(cls, browser, request):
+        # The notification checks run several async steps in one CDP
+        # evaluation. Give them a fresh tab and a fresh mock event stream.
+        rotate_browser_session()
+        _hard_reset_sweep(browser)
         request.cls._timeline = _navigate_and_eval_async(
             "/timeline", ACTIVITY_NOTIFICATIONS_CHECKS, wait_ms=1200,
         )
@@ -14654,13 +14658,14 @@ class TestNetworkSignOn:
         # ceremony-checks class therefore starts from a fresh server +
         # fresh browser rather than inheriting the module's shared aged
         # pair.
+        rotate_browser_session()
         _hard_reset_sweep(browser)
         _navigate_and_check("/sessions", "", wait_ms=600)
         request.cls._checks = _run_async_eval(_network_signon_js())
 
     def test_ceremony_ran(self):
         c = self._checks
-        assert c and not c.get("fatal"), f"ceremony eval failed: {c}"
+        assert c and not c.get("fatal") and not c.get("_eval_error"), f"ceremony eval failed: {c}"
 
     def test_signing_before_configuration_rejects(self):
         assert "no live operator session key" in (
