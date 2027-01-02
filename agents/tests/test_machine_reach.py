@@ -157,6 +157,24 @@ def test_only_what_the_launcher_chose_is_mounted_without_a_word(workspace, monke
     _ask(workspace, mounts=[_mount("/srv/files")])
 
 
+def test_platform_runtime_scripts_pass_the_real_mount_authority_check(workspace, monkeypatch, tmp_path):
+    from agents import session_launcher, session_tracker
+
+    run = tmp_path / "output"
+    run.mkdir()
+    monkeypatch.setattr(session_tracker, "folder", lambda *a, **kw: tmp_path / "beads")
+    monkeypatch.setattr(session_launcher, "_ensure_platform_snapshot", lambda: None)
+    monkeypatch.setattr(session_launcher, "_resolve_optional_tool_mounts", lambda **kw: {})
+    plan, _ = session_launcher.build_mount_plan(
+        run_dir=run, sessions_dir=run / "sessions", harness="codex", working_dir="/workspace/repo",
+    )
+    targets = set(session_launcher.SESSION_RUNTIME_SCRIPTS.values())
+    shims = [spec for spec in plan.specs() if spec.dest in targets]
+    assert {spec.dest for spec in shims} == targets
+    assert all(spec.container_spec.endswith(":ro") for spec in shims)
+    _ask(workspace, mounts=shims)
+
+
 def test_a_folder_of_the_machines_own_list_is_what_its_link_leads_to(monkeypatch, tmp_path):
     from agents import mount_plan, workspace_manager
     from tools.graph import ops

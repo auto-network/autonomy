@@ -72,7 +72,7 @@ fi
 built_from() {  # built_from <file under agents/>...
     local file sum=sha256sum
     command -v sha256sum >/dev/null || sum="shasum -a 256"
-    for file in Dockerfile session-entrypoint.sh commit_sign_shim.sh grok_auth_shim.sh agent_browser_shim.sh "$@"; do
+    for file in Dockerfile "$@"; do
         printf 'agents/%s\0' "$file"
         cat "$SCRIPT_DIR/$file"
         printf '\0'
@@ -84,7 +84,7 @@ cd "$BUILD_DIR"
 
 mkdir -p context
 
-# Copy Dockerfiles and any sibling files they COPY (e.g. session-entrypoint.sh).
+# Keep script copies as fallbacks for an image started without the node mounts.
 cp "$SCRIPT_DIR/Dockerfile" context/
 cp "$SCRIPT_DIR/session-entrypoint.sh" context/
 cp "$SCRIPT_DIR/commit_sign_shim.sh" context/

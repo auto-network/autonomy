@@ -132,12 +132,21 @@ def _golden() -> dict:
     return json.loads(GOLDEN.read_text()) if GOLDEN.exists() else {}
 
 
+def _without_runtime_scripts(argv):
+    for filename, target in session_launcher.SESSION_RUNTIME_SCRIPTS.items():
+        mount = f"{session_launcher.REPO_ROOT / 'agents' / filename}:{target}:ro"
+        index = argv.index(mount)
+        assert argv[index - 1] == "-v"
+        del argv[index - 1:index + 1]
+    return argv
+
+
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_a_container_launch_is_unchanged(case, pinned, captured_run, fake_crosstalk):
     got = _launch(case, pinned, captured_run)
     golden = _golden()
     assert case in golden, f"no golden launch recorded for {case}"
-    assert got["argv"] == golden[case]["argv"]
+    assert _without_runtime_scripts(got["argv"]) == golden[case]["argv"]
     assert got["files"] == golden[case]["files"]
 
 
@@ -181,11 +190,14 @@ def test_the_bundle_holds_exactly_the_mounted_files_at_their_guest_paths(case, p
     tmp, primer, startup = pinned
     prep, data, sha, members = _bundle(case, pinned, monkeypatch)
     assert sha == hashlib.sha256(data).hexdigest()
+    for filename, target in session_launcher.SESSION_RUNTIME_SCRIPTS.items():
+        assert members[target.lstrip("/")] == (session_launcher.REPO_ROOT / "agents" / filename).read_bytes()
     shims = sorted(p.name for p in (prep.run_dir / "cap-bin").iterdir())
     expected = {
         "home/agent/.claude/CLAUDE.md", "home/agent/.codex/AGENTS.md", "startup.sh",
         "home/agent/.codex/config.toml", ".autonomy/launch.json",
         *(f"etc/autonomy/cap-bin/{s}" for s in shims),
+        *(target.lstrip("/") for target in session_launcher.SESSION_RUNTIME_SCRIPTS.values()),
         *(["etc/autonomy/first-message.md"] if case == "codex" else []),
     }
     assert set(members) == expected
@@ -494,7 +506,7 @@ def test_a_command_override_replaces_only_the_harness_command(pinned, captured_r
     golden = _golden()["claude"]["argv"]
     harness = golden[-4:]
     assert harness[:3] == ["claude", "--dangerously-skip-permissions", "--model"]
-    assert got == golden[:-4] + argv
+    assert _without_runtime_scripts(got) == golden[:-4] + argv
 
 
 def test_a_repository_cloned_from_the_hosts_mirror_is_synced_before_the_harness(pinned):
