@@ -2402,14 +2402,6 @@ def _refuse_a_live_predecessor(name: str) -> None:
         raise RuntimeError(f"the last container of {name} is still there; try again when it is gone")
 
 
-SESSION_RUNTIME_SCRIPTS = {
-    "session-entrypoint.sh": "/usr/local/bin/autonomy-entrypoint.sh",
-    "agent_browser_shim.sh": "/usr/local/bin/agent-browser",
-    "commit_sign_shim.sh": "/usr/local/bin/commit-sign-shim",
-    "grok_auth_shim.sh": "/usr/local/bin/autonomy-grok-auth",
-}
-
-
 def build_mount_plan(
     *,
     run_dir,
@@ -2478,14 +2470,6 @@ def build_mount_plan(
     # --worktree/--git-dir. Override; origin derived per source.
     for host_path, container_spec in (caller_mounts or {}).items():
         plan.set(mount_spec(host_path, container_spec))
-
-    # Docker mounts these read-only, and the microVM launch bundle carries
-    # the same files. If the running installation lacks a script or cannot
-    # resolve its code mount, the image's own copy still works.
-    for filename, target in SESSION_RUNTIME_SCRIPTS.items():
-        source = REPO_ROOT / "agents" / filename
-        if source.is_file():
-            plan.set(mount_spec(source, f"{target}:ro", required=False), replace=False)
 
     # Platform snapshot when nothing claims /workspace/repo.
     if not plan.has_dest("/workspace/repo"):

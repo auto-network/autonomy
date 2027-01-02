@@ -91,37 +91,14 @@ BASE_BUILD_KEY = "default"
 #: What ``agents/build.sh --core-only`` builds.
 BASE_IMAGES = ("autonomy-session", "autonomy-session-platform",
                "autonomy-host-terminal", "autonomy-session-dind")
-#: Files that determine image freshness. The four runtime-mounted scripts
-#: still have baked fallback copies, but changing them does not renew images.
+#: What it builds them from: the files it copies into its context and the
+#: Dockerfiles it builds (a test holds this to build.sh).
 BASE_INPUTS = (
     "agents/Dockerfile", "agents/Dockerfile.platform",
     "agents/Dockerfile.host-terminal", "agents/Dockerfile.dind",
+    "agents/session-entrypoint.sh", "agents/commit_sign_shim.sh",
+    "agents/grok_auth_shim.sh", "agents/agent_browser_shim.sh",
 )
-# Labels from the last builds with these Dockerfiles before the scripts moved
-# to runtime (b92c49aed, dded2c2a9, 92daae467). Keyed by the Dockerfile-only
-# input hash so an actual change to a Dockerfile still requires a build.
-_LEGACY_IMAGE_INPUTS = {
-    "0bc421806b9497234e3d31d24c6da4a3dd5a44c36ebe99fd7ba0713c5617da82": (
-        "18f869e3a6b59b74adf6071d4d811f7a7d320ab88b64b2af1da9acf7f2ba142b",
-        "50f7f8909f9bca0dbc90f0171e081909d45f3a2d75d6a2366f9a8175d5cb920a",
-        "0a92b105d57a98037473645d2e19586dee8536a5a939bd47d299c69d71fd8f11",
-    ),
-    "8db9ffdcb41f0c9679d642b082a3cc766664b32ff3db83d6a0893562b12602d3": (
-        "45c2965c16a81fc0420d9049f4bb3c0365ab658f668665ca32c8d020ae4b9fc7",
-        "7dc32532740576192f896a2910598b6874f044dc4178b23ffaa9c0ea4e5fd6e5",
-        "f5a73579d7e7c07d45c6cf2a977a760d89104d8471f9003530a54d33bf61c21f",
-    ),
-    "bd9efac598472e92e3081ffa65a38bba0e2fefb504bbcf09615c391b2249bfd6": (
-        "90897cc05889d53f4256c132ccc8140e8c48c3d0fdbda2889f5b035e9a779587",
-        "7252aef08dc8b760449dadc52657f1a78783d18b72ac5beb67cefc1f0d51a796",
-        "8ad268b5f510f07036738160da64e8a9af035d4b5d55c9e111df39953231ca2d",
-    ),
-    "dffd0760e31496f7f24fd7912ed62313d9c307f0777f32ed71463a15e82a4424": (
-        "d5950ab240605dcedf608e673295654abe3cd7157e2ba4a4b37cddf5099e3894",
-        "9ead2c96b3661e493b66cc11f3b9b814d17d465e31179b2238338185a1267458",
-        "c03d5b6a89601e4aae8114ef17eecbb8c80300770d194f18199eaacab9bcd7c0",
-    ),
-}
 #: The label build.sh gives each base image: the hash of what it is built from.
 BUILT_FROM = "autonomy.built-from"
 BASE_BUILD_COMMAND = ["bash", "agents/build.sh", "--core-only"]
@@ -370,12 +347,7 @@ def built_elsewhere(repo_root: Path, *, runner=subprocess.run) -> bool:
                           runner=runner, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return False
-    actual = (inspect.stdout or "").split()
-    expected = image_inputs(repo_root)
-    return inspect.returncode == 0 and len(actual) == len(expected) and all(
-        got == want or got in _LEGACY_IMAGE_INPUTS.get(want, ())
-        for got, want in zip(actual, expected)
-    )
+    return inspect.returncode == 0 and (inspect.stdout or "").split() == image_inputs(repo_root)
 
 
 def base_identity(*, runner=subprocess.run) -> str | None:
