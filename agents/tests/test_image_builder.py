@@ -377,7 +377,11 @@ def test_the_base_inputs_are_what_build_sh_builds_from():
     script = (REPO / "agents" / "build.sh").read_text()
     copied = set(re.findall(r'^cp "\$SCRIPT_DIR/([^"]+)" context/', script, re.M))
     dockerfiles = set(re.findall(r'-f "\$SCRIPT_DIR/([^"]+)"', script))
-    assert {f"agents/{n}" for n in copied | dockerfiles} == set(image_builder.BASE_INPUTS)
+    hashed = re.search(r'^    for file in (.+) "\$@"; do$', script, re.M).group(1).split()
+    assert {f"agents/{n}" for n in set(hashed) | dockerfiles} == set(image_builder.BASE_INPUTS)
+    from agents.session_launcher import SESSION_RUNTIME_SCRIPTS
+
+    assert copied - set(hashed) == SESSION_RUNTIME_SCRIPTS.keys()
     tags = set(re.findall(r"-t (autonomy-[a-z-]+)", script))
     assert tags == set(image_builder.BASE_IMAGES)
 
@@ -1094,7 +1098,10 @@ def test_build_sh_hands_the_limits_to_every_build_and_pauses_between(tmp_path):
         (tmp_path / name).write_text(f'#!/bin/sh\necho {name} "$@" >> "$SAID"\n')
         (tmp_path / name).chmod(0o755)
     (tmp_path / "agents").mkdir()
-    for rel in (*image_builder.BASE_INPUTS, "agents/build.sh"):
+    from agents.session_launcher import SESSION_RUNTIME_SCRIPTS
+
+    for rel in (*image_builder.BASE_INPUTS, "agents/build.sh",
+                *(f"agents/{name}" for name in SESSION_RUNTIME_SCRIPTS)):
         (tmp_path / rel).write_bytes((REPO / rel).read_bytes())
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "SAID": str(tmp_path / "said")}
     subprocess.run(["bash", "agents/build.sh", "--core-only", "--limit=--memory=2g",
@@ -1354,3 +1361,14 @@ def test_a_start_takes_the_failure_of_the_build_it_waited_for(stores, tmp_path):
     assert len([c for c in docker.calls if c[1] == "build"]) == 1
     build(starting=True)  # started again, it is built again
     assert len([c for c in docker.calls if c[1] == "build"]) == 2
+
+def test_adopt_the_pre_mount_base_images_without_a_build(stores):
+    docker = FakeDocker()
+    docker.built_from = {
+        name: image_builder._LEGACY_IMAGE_INPUTS[digest][-1]
+        for name, digest in zip(image_builder.BASE_IMAGES, image_builder.image_inputs(REPO))
+    }
+    result = image_builder.build_base(REPO, runner=docker)
+    assert result.action == "skipped"
+    assert image_builder.BASE_BUILD_COMMAND not in docker.calls
+    assert stores.base["default"]["content_hash"] == image_builder.base_inputs_hash(REPO)
