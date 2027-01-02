@@ -41,6 +41,9 @@ def test_the_fuller_of_the_two_disks_counts(monkeypatch):
     disks = {"/data": Disk(1000 * GIB, 0, 500 * GIB), "/": Disk(200 * GIB, 0, 20 * GIB)}
     monkeypatch.setattr(md.shutil, "disk_usage", disks.__getitem__)
     assert md.measure(("/data", "/")) == (20 * GIB, 200 * GIB)
+    disks["/data"] = Disk(1000 * GIB, 0, 65 * GIB)
+    assert md.measure(("/data", "/")) == (65 * GIB, 1000 * GIB)
+    assert md.measure(("/data", "/"), for_pressure=True) == (20 * GIB, 200 * GIB)
 
 
 def test_the_pace_is_that_of_the_last_two_weeks():
@@ -146,6 +149,92 @@ def test_the_rows_shape_is_the_registered_one():
     validate_payload(md.SET_ID, md.SCHEMA_REVISION, _row(0, 60))
     with pytest.raises(SchemaValidationError):
         validate_payload(md.SET_ID, md.SCHEMA_REVISION, {"free_bytes": 1})
+
+
+def test_pressure_sends_the_five_largest_writers_to_the_configured_session(tmp_path, monkeypatch):
+    pressure = md.DiskPressure(tmp_path / "cgroup")
+    services = pressure.root / "system.slice"
+    data = tmp_path / "data"
+    (data / "logs").mkdir(parents=True)
+    sent = []
+    monkeypatch.setattr("tools.data_paths.DATA_ROOT", data)
+    recipient = None
+    monkeypatch.setattr(md, "_warning_session", lambda: recipient)
+    monkeypatch.setattr(md, "_writer_names", lambda: {})
+    monkeypatch.setattr(
+        "tools.dashboard.session_notify.deliver_task_notification_sync",
+        lambda target, notice, **message: sent.append((target, message)) or "accepted",
+    )
+    free = 70
+    monkeypatch.setattr(md, "measure", lambda **_: (free * GIB, 900 * GIB))
+
+    paths = [services / f"worker-{i}.service" / "io.stat" for i in range(1, 7)]
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        path.write_text("8:0 rbytes=100 wbytes=0 rios=1 wios=0\n")
+    pressure.tick()
+    assert not sent
+
+    for offset, path in enumerate(paths, 1):
+        path.write_text(f"8:0 rbytes=200 wbytes={offset * GIB} rios=2 wios={offset}\n")
+    free = 60
+    pressure.tick()
+    assert not sent
+    recipient = "auto-example"
+    pressure.tick()
+    md.DiskPressure(pressure.root).tick()  # The dashboard may restart during the same incident.
+    assert len(sent) == 1
+    target, message = sent[0]
+    assert target == "auto-example"
+    assert "60 GB" in message["summary"]
+    assert message["body"].splitlines()[2:] == [
+        f"- worker-{i}.service wrote {i}.00 GB." for i in range(6, 1, -1)
+    ]
+
+    free = 65
+    pressure.tick()
+    free = 59
+    pressure.tick()
+    assert len(sent) == 2
+
+
+def test_small_disk_uses_a_tenth_of_capacity(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "logs").mkdir(parents=True)
+    monkeypatch.setattr("tools.data_paths.DATA_ROOT", data)
+    monkeypatch.setattr(md, "_warning_session", lambda: "auto-example")
+    sent = []
+    monkeypatch.setattr("tools.dashboard.session_notify.deliver_task_notification_sync",
+                        lambda *args, **kwargs: sent.append(kwargs) or "accepted")
+    pressure = md.DiskPressure(tmp_path / "cgroup")
+    free = 7
+    monkeypatch.setattr(md, "measure", lambda **_: (free * GIB, 60 * GIB))
+    pressure.tick()
+    assert not sent
+    free = 6
+    pressure.tick()
+    assert len(sent) == 1
+
+
+def test_cgroup_write_measurement_counts_stacked_devices_once(tmp_path):
+    block = tmp_path / "block"
+    slaves = block / "253:0" / "slaves"
+    slaves.mkdir(parents=True)
+    partition = block / "disk" / "p3"
+    partition.mkdir(parents=True)
+    (partition / "dev").write_text("259:3\n")
+    (partition / "partition").write_text("3\n")
+    (partition.parent / "dev").write_text("259:0\n")
+    (slaves / "p3").symlink_to(partition)
+    root = tmp_path / "cgroup"
+    group = root / "docker" / "writer"
+    group.mkdir(parents=True)
+    (group / "io.stat").write_text(
+        f"253:0 rbytes=0 wbytes={2 * GIB} rios=0 wios=1\n"
+        f"259:0 rbytes=0 wbytes={2 * GIB} rios=0 wios=1\n"
+        f"8:0 rbytes=0 wbytes={GIB} rios=0 wios=1\n"
+    )
+    assert md._cgroup_writes(root, block) == {"writer": 3 * GIB}
 
 
 # ── the line on the front page ──────────────────────────────────

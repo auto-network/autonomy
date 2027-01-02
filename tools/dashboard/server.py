@@ -21450,11 +21450,18 @@ async def _node_collect_poller() -> None:
 
 
 async def _machine_disk_poller() -> None:
-    """This machine's free disk, once an hour (auto-rxmfi, machine_disk)."""
+    """Check for disk pressure each minute and record disk space each hour."""
     from tools.dashboard import machine_disk
+
+    pressure = machine_disk.DiskPressure()
+    record_at = 0.0
     while True:
-        await asyncio.to_thread(machine_disk.tick)
-        await asyncio.sleep(machine_disk.INTERVAL_S)
+        now = time.monotonic()
+        if now >= record_at:
+            await asyncio.to_thread(machine_disk.tick)
+            record_at = now + machine_disk.INTERVAL_S
+        await asyncio.to_thread(pressure.tick)
+        await asyncio.sleep(machine_disk.PRESSURE_INTERVAL_S)
 
 
 async def _harness_usage_poller() -> None:

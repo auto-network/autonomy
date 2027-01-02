@@ -19,11 +19,14 @@ from tools.graph.schemas.registry import (
     home,
     keyed_per_entity,
     publication_band,
+    singleton,
 )
 
 SET_ID = "autonomy.machine.disk"
 SCHEMA_REVISION = 1
 KEEP_DAYS = 60
+DISK_WARNING_SET_ID = "autonomy.machine.disk-warning"
+DISK_WARNING_SCHEMA_REVISION = 1
 
 SYNOPSIS = {
     "summary": "Free disk of each of the operator's machines: the newest value and one per day",
@@ -49,3 +52,15 @@ class MachineDiskV1(SettingSchema):
     low: bool = field(required=True, description=(
         "Whether the machine is running out: the front page warns while this is true. "
         "Decided by the machine with its earlier rows, with a margin before it is false again."))
+
+
+@publication_band(max="raw")
+@home("machine")
+@singleton
+class MachineDiskWarningV1(SettingSchema):
+    """The one local session that receives a low-disk notification."""
+
+    set_id = DISK_WARNING_SET_ID
+    schema_revision = DISK_WARNING_SCHEMA_REVISION
+
+    session: str = field(required=True, description="Name of the local session to notify.")

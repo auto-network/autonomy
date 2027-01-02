@@ -7,20 +7,25 @@ cannot write its row either; its last one then says when it last reported.
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import shutil
 import time
+from collections import Counter, deque
 from datetime import datetime, timezone
+from pathlib import Path
 
-from tools.graph.schemas.machine_disk import KEEP_DAYS, SCHEMA_REVISION, SET_ID
+from tools.graph.schemas.machine_disk import DISK_WARNING_SET_ID, KEEP_DAYS, SCHEMA_REVISION, SET_ID
 
 logger = logging.getLogger(__name__)
 
 STORE = "personal"
 INTERVAL_S = 3600.0
+PRESSURE_INTERVAL_S = 60.0
 _GIB = 1024 ** 3
 _DAY_S = 86400.0
+_PRESSURE_BYTES = 60 * _GIB
 
 #: The pace is measured over at most this long, and not before this long.
 PACE_WINDOW_S = 14 * _DAY_S
@@ -29,15 +34,16 @@ PACE_MIN_S = 3 * _DAY_S
 _last_failure: str | None = None
 
 
-def measure(paths: tuple[str, ...] | None = None) -> tuple[int, int]:
-    """(free, total) bytes of the fuller of the disk with the data root and
-    the one Docker writes containers to. The dashboard's own root file system
-    is a container's, so its figures are Docker's disk."""
+def measure(paths: tuple[str, ...] | None = None, *, for_pressure: bool = False) -> tuple[int, int]:
+    """Free and total bytes for the data disk or Docker's disk, whichever is fuller.
+
+    The trend compares free percentages. The pressure warning compares how
+    close each disk is to its threshold. The container root reports Docker's disk."""
     if paths is None:
         from tools.data_paths import DATA_ROOT
         paths = (os.fspath(DATA_ROOT), "/")
     disks = [shutil.disk_usage(p) for p in paths]
-    fullest = min(disks, key=lambda d: d.free / d.total)
+    fullest = min(disks, key=lambda d: d.free - _pressure_limit(d.total) if for_pressure else d.free / d.total)
     return fullest.free, fullest.total
 
 
@@ -165,3 +171,152 @@ def tick() -> None:
         if said != _last_failure:
             logger.warning("machine_disk: free disk not recorded: %s", said)
         _last_failure = said
+
+
+def _backing_devices(device: Path) -> list[set[str]]:
+    """The device IDs that may carry each underlying device's accounting."""
+    disks = []
+    for slave in (device / "slaves").glob("*"):
+        try:
+            resolved = slave.resolve(strict=True)
+            names = {(resolved / "dev").read_text().strip()}
+            if (resolved / "partition").exists():
+                names.add((resolved.parent / "dev").read_text().strip())
+            disks.append(names)
+        except OSError:
+            return []
+    return disks
+
+
+def _cgroup_writes(root: Path, block: Path = Path("/sys/dev/block")) -> dict[str, int]:
+    """Kernel write counters for non-overlapping host services and scopes."""
+    paths = [root / "user.slice" / "io.stat"]
+    for group in ("system.slice", "machine.slice", "docker"):
+        paths.extend((root / group).glob("*/io.stat"))
+    writes, backing = {}, {}
+    for path in paths:
+        try:
+            devices = {}
+            for line in path.read_text().splitlines():
+                device, *fields = line.split()
+                devices[device] = sum(int(word[7:]) for word in fields if word.startswith("wbytes="))
+        except (OSError, ValueError):
+            continue  # An exited scope can disappear between listing and read.
+        total = 0
+        for device, amount in devices.items():
+            if device not in backing:
+                backing[device] = _backing_devices(block / device)
+            # A device mapper and its backing disk may report the same write.
+            if not backing[device] or not all(names & devices.keys() for names in backing[device]):
+                total += amount
+        writes[path.parent.name] = total
+    return writes
+
+
+def _warning_session() -> str | None:
+    from tools.dashboard.dao import dashboard_db
+    from tools.graph import ops
+
+    setting = ops.read_set_key(DISK_WARNING_SET_ID, "default", org="machine", peers=[]) or {}
+    name = (setting.get("payload") or {}).get("session")
+    if not name:
+        return None
+    row = dashboard_db.get_conn().execute(
+        "SELECT tmux_name FROM tmux_sessions WHERE tmux_name=? AND state='ACTIVE'", (name,),
+    ).fetchone()
+    return row["tmux_name"] if row is not None else None
+
+
+def _writer_names() -> dict[str, str]:
+    """Name Docker scopes without walking any Docker data directories."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"],
+            capture_output=True, text=True, check=True, timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    names = {}
+    for line in result.stdout.splitlines():
+        container, _, name = line.partition("\t")
+        names.update({f"docker-{container}.scope": name, container: name})
+    return names
+
+
+def _pressure_limit(total: int) -> int:
+    return min(_PRESSURE_BYTES, total // 10)
+
+
+class DiskPressure:
+    """Sample writes each minute and warn the configured session per incident."""
+
+    def __init__(self, root: Path = Path("/sys/fs/cgroup")):
+        self.root = root
+        self.last = None
+        self.history = deque()
+        self.last_error = None
+
+    def tick(self) -> None:
+        try:
+            self._check()
+            self.last_error = None
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            if reason != self.last_error:
+                logger.warning("Could not check for low disk space: %s", reason)
+                self.last_error = reason
+
+    def _check(self) -> None:
+        from tools.data_paths import DATA_ROOT
+        from tools.dashboard.session_notify import deliver_task_notification_sync
+
+        at = time.monotonic()
+        writes = _cgroup_writes(self.root)
+        if writes:
+            if self.last is not None:
+                self.history.append((at, {name: value - self.last.get(name, 0)
+                                          for name, value in writes.items()
+                                          if value > self.last.get(name, 0)}))
+            self.last = writes
+        while self.history and self.history[0][0] <= at - INTERVAL_S:
+            self.history.popleft()
+
+        free, total = measure(for_pressure=True)
+        limit = _pressure_limit(total)
+        recovered = limit + min(5 * _GIB, limit // 10)
+        marker = DATA_ROOT / "logs" / ".disk-pressure-warning"
+        if free > limit and not marker.exists():
+            return
+        with marker.open("a+") as state:
+            fcntl.flock(state, fcntl.LOCK_EX)
+            if free >= recovered:
+                state.truncate(0)
+                return
+            state.seek(0)
+            if free > limit or state.read(1):
+                return
+            if writes and not self.history:
+                return  # The next minute gives the first counter difference.
+            target = _warning_session()
+            if target is None:
+                return
+            totals = Counter()
+            for _sampled_at, delta in self.history:
+                totals.update(delta)
+            names = _writer_names() if totals else {}
+            writers = [
+                f"- {names.get(name) or name} wrote {size / _GIB:.2f} GB."
+                for name, size in totals.most_common(5)
+            ]
+            if writers:
+                body = "These workloads recorded the most block writes in the past hour.\n\n" + "\n".join(writers)
+            else:
+                body = "No workload block writes were measured in the past hour."
+            receipt = deliver_task_notification_sync(
+                target, f"disk-pressure:{time.time_ns()}", kind="disk-pressure", status="low",
+                summary=f"This machine has {free / _GIB:.0f} GB of disk space left.", body=body,
+            )
+            if receipt == "accepted":
+                state.write("sent\n")
