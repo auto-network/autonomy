@@ -32,6 +32,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 from tools.fleet.hostsvc.usage import GOLDEN, docker_bytes
 from tools.fleet.hostsvc.vmlife import HOST
@@ -67,6 +68,9 @@ OWN_IMAGES = ("autonomy-node", "autonomy-service-gateway", "autonomy-session", "
 #: then it may be what an update has just fetched, or a build has just made.
 DANGLING_AGE_S = 24 * 3600.0
 DANGLING_SEEN = "docker-dangling.json"
+ROLLBACK_AGE_S = 3 * 86400
+LATEST_ROLLBACK_AGE_S = 14 * 86400
+_ROLLBACK_TAG = re.compile(r"(?P<current>.+)-pre-[0-9a-f]{7,40}")
 DOCKER_KEEP = ("autonomy-session", "autonomy-session-platform", "autonomy-session-dind")
 
 
@@ -100,6 +104,10 @@ RULES = (
          "before it. Nothing else of the Docker it shares with the computer's owner; "
          "an untagged image that somebody built on one of ours counts as ours.",
          "None: nothing names it."),
+    Rule("docker_old_rollbacks", "safe", "docker",
+         "An unused rollback tag on a managed image, three days after replacement "
+         "or fourteen days for the latest rollback.",
+         "Expired rollback tags are removed."),
     Rule("interrupted_uploads", "safe", "spools",
          f"A session bundle upload part older than {int(UPLOAD_STALE_S // 3600)} h (no upload "
          "lasts that long).",
@@ -140,7 +148,7 @@ class Collectors:
                  served=None, recipes=None, golden_lock: str = GOLDEN_LOCK,
                  source_root: str = SOURCE_ROOT, source_marker: str = SOURCE_MARKER,
                  reap=None, clock=time.time, rules=None, prefix=None, record=None,
-                 image_store=None, keep_images=None):
+                 image_store=None, keep_images=None, owns_rollback=None):
         """*rules*: the names of the rules this machine has (all by default; a
         dashboard node has only Docker's, node_collect.py). *prefix*: how a
         command reaches the machine's own namespace (HOST, nsenter, from the
@@ -148,13 +156,15 @@ class Collectors:
         there). *record(run)*: where a run is kept (collect.json by default).
         *image_store()*: a context that says whether Docker's images may be
         cleaned now, and holds back the builds meanwhile. *keep_images()*:
-        the digests of images that stay whatever else holds."""
+        the digests of images that stay whatever else holds. *owns_rollback(repo)*:
+        whether the node manages this repository's rollback tags."""
         self.life, self.state_dir, self.clock = life, state_dir, clock
         self.rules = tuple(r for r in RULES if rules is None or r.name in rules)
         self.prefix = list(HOST if prefix is None else prefix)
         self.record = record
         self.image_store = image_store or (lambda: contextlib.nullcontext(True))
         self.keep_images = keep_images or frozenset
+        self.owns_rollback = owns_rollback
         self.sessions_dir = sessions_dir or os.path.join(state_dir, "sessions")
         if served is None or recipes is None:
             from tools.fleet.hostsvc import golden_refresh
@@ -313,6 +323,54 @@ class Collectors:
             raise RuntimeError((r.stderr or "").strip() or f"docker {args[0]} rc={r.returncode}")
         return r.stdout or ""
 
+    def _plan_docker_old_rollbacks(self, snaps, used):
+        if self.owns_rollback is None:
+            return []
+        references = {}
+        for line in self._docker("image", "ls", "--no-trunc", "--format",
+                                 "{{.Repository}}\t{{.Tag}}\t{{.ID}}").splitlines():
+            repo, tag, image = line.split("\t")
+            references[repo, tag] = image
+        groups = {}
+        for (repo, tag), image in references.items():
+            rollback = _ROLLBACK_TAG.fullmatch(tag)
+            if not rollback:
+                continue
+            current = rollback["current"]
+            if current != "local" and (repo, current) in references and self.owns_rollback(repo):
+                groups.setdefault((repo, current), []).append((tag, image))
+        if not groups:
+            return []
+        images = {image for tags in groups.values() for _tag, image in tags}
+        images.update(references[key] for key in groups)
+        inspected = self._docker("image", "inspect", "--format",
+                                 '{{.Id}}\t{{.Created}}\t{{join .RepoDigests " "}}', *sorted(images))
+        kept = set(self.keep_images())
+        created, protected = {}, set()
+        for line in inspected.splitlines():
+            image, at, digests = line.split("\t")
+            created[image] = datetime.fromisoformat(at).timestamp()
+            if kept & {image, *(digest.rpartition("@")[2] for digest in digests.split())}:
+                protected.add(image)
+        containers = self._docker("ps", "-aq").split()
+        in_use = set(self._docker("inspect", "--format", "{{.Image}}", *containers).split()) if containers else set()
+        now = self.clock()
+        result = []
+        for key, tags in groups.items():
+            repo, _current = key
+            current_at = created[references[key]]
+            timeline = sorted({created[image] for _tag, image in tags if created[image] < current_at})
+            successor = dict(zip(timeline, [*timeline[1:], current_at]))
+            for tag, image in tags:
+                replaced_at = successor.get(created[image])
+                keep_for = LATEST_ROLLBACK_AGE_S if replaced_at == current_at else ROLLBACK_AGE_S
+                if replaced_at is not None and now - replaced_at >= keep_for and image not in in_use | protected:
+                    reference = f"{repo}:{tag}"
+                    result.append({"target": reference, "bytes": None,
+                                   "why": "older rollback tag, no container uses its image",
+                                   "action": ("docker-rollback", reference, image)})
+        return result
+
     def _plan_interrupted_uploads(self, snaps, used):
         root = os.path.join(self.sessions_dir, "bundle")
         now, out = self.clock(), []
@@ -424,6 +482,14 @@ class Collectors:
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or f"zfs destroy rc={r.returncode}")
             return item["bytes"] or 0
+        if action[0] == "docker-rollback":
+            _, reference, image = action
+            if self._docker("image", "inspect", "--format", "{{.Id}}", reference).strip() != image:
+                return None
+            if self._docker("ps", "-aq", "--filter", f"ancestor={image}").strip():
+                return None
+            self._docker("image", "rm", "--no-prune", reference)
+            return 0  # The image size includes shared layers. Docker gives no reclaimed byte count.
         if action[0] == "docker":
             r = self.life.run(self.prefix + ["docker", *action[1]], check=False)
             if r.returncode != 0:

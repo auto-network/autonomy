@@ -5,11 +5,10 @@ process's own namespace and recorded in Settings (autonomy.machine.collect-run).
 A node's Docker builds session and node images (image_builder, deploy
 publish-images) and keeps their dangling layers and build cache; SJC-2 filled
 its disk with abandoned image builds (2026-11-30). That Docker is also the
-person's own whose computer it is: the one rule that runs by itself, every
-collect.COLLECT_INTERVAL_S (docker_own_dangling), removes old untagged images
-made for this installation, each by its id, and never beside a build of ours;
-no prune, no volumes, no build cache. The others only when somebody asks for
-their tier. Run folders are not collected here.
+person's own whose computer it is. Scheduled collection removes old untagged
+images made for this installation and expired rollback tags on images it
+manages, using the same lock as the image builder. Build cache is collected
+only when somebody asks for its tier. Run folders are not collected here.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 #: The rules a dashboard node has: Docker's. (Its images are kept by the rule's
 #: own list: the session builder's base images are never removed.)
-NODE_RULES = ("docker_own_dangling", "docker_build_cache", "docker_unused_images")
+NODE_RULES = ("docker_own_dangling", "docker_old_rollbacks", "docker_build_cache", "docker_unused_images")
 STORE = "machine"
 
 
@@ -56,7 +55,20 @@ def collectors(*, write=None, clock=time.time):
     return collect.Collectors(_Local(), state_dir=lock_dir, served=lambda: [],
                               recipes=lambda genesis: [], rules=NODE_RULES, prefix=[],
                               record=write or record, clock=clock,
-                              image_store=lambda: image_store(clean_up=True), keep_images=release_images)
+                              image_store=lambda: image_store(clean_up=True), keep_images=release_images,
+                              owns_rollback=owns_rollback)
+
+
+def owns_rollback(repository: str) -> bool:
+    """Recognize node images, Autonomy session images and locally built workspaces."""
+    from agents.image_builder import builder_of
+    from agents.workspace_settings import load_workspaces
+    from tools.fleet.hostsvc.collect import OWN_IMAGES
+
+    if repository in OWN_IMAGES or repository.startswith("autonomy/autonomy-"):
+        return True
+    return any(workspace.image == repository and builder_of(repository, workspace.graph_project)
+               for workspace in load_workspaces().values())
 
 
 def release_images() -> set[str]:

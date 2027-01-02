@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -121,6 +122,67 @@ def test_an_image_used_again_in_between_begins_its_day_anew(node):
     docker.untagged = {"ours": ("<none>", OURS, "", False)}
     assert node(docker, 30)[0] == node(docker, 53)[0] == []
     assert node(docker, 54)[0] == ["ours"]
+
+
+@pytest.mark.parametrize("used_during_collection", [False, True])
+def test_retention_removes_only_an_old_unused_rollback_tag(node, monkeypatch, used_during_collection):
+    repo = "autonomy-session-dind"
+    rows = [
+        (repo, "latest", "active", 0),
+        (repo, "latest-pre-1111111", "newest", 5),
+        (repo, "latest-pre-2222222", "old", 6),
+        (repo, "latest-pre-3333333", "used", 7),
+        (repo, "latest-pre-4444444", "release", 8),
+        (repo, "off-pre-5555555", "missing-current", 9),
+        (repo, "delayed", "delayed-current", 0),
+        (repo, "delayed-pre-aaaaaaa", "delayed-newest", 1),
+        (repo, "delayed-pre-bbbbbbb", "too-young", 2),
+        (repo, "today", "today-current", 0),
+        (repo, "today-pre-ccccccc", "recently-replaced", 20),
+        (repo, "expired", "expired-current", 14),
+        (repo, "expired-pre-ddddddd", "expired-rollback", 20),
+        ("autonomy-node", "local", "local-current", 0),
+        ("autonomy-node", "local-pre-6666666", "local-one", 6),
+        ("autonomy-node", "local-pre-7777777", "local-two", 7),
+        ("ubuntu", "latest", "foreign-current", 0),
+        ("ubuntu", "latest-pre-8888888", "foreign-new", 6),
+        ("ubuntu", "latest-pre-9999999", "foreign-old", 7),
+    ]
+    monkeypatch.setattr(node_collect, "release_images", lambda: {LAST})
+    monkeypatch.setattr(node_collect, "owns_rollback", lambda repository: repository != "ubuntu")
+
+    class Docker(NodeDocker):
+        def run(self, argv, check=True):
+            if argv[:3] == ["docker", "image", "ls"] and "dangling=true" not in argv:
+                out = "".join(f"{repo}\t{tag}\t{image}\n" for repo, tag, image, _days in rows)
+            elif argv[:3] == ["docker", "image", "inspect"]:
+                if argv[4] == "{{.Id}}":
+                    match = [(tag, image) for _repo, tag, image, _days in rows if argv[-1] == f"{repo}:{tag}"]
+                    assert len(match) == 1
+                    out = match[0][1] + "\n"
+                else:
+                    out = ""
+                    for _repo, _tag, image, days in rows:
+                        if image in argv[5:]:
+                            at = datetime.fromtimestamp(NOW - days * 86400, timezone.utc).isoformat()
+                            digests = f"{repo}@{LAST}" if image == "release" else ""
+                            out += f"{image}\t{at}\t{digests}\n"
+            elif argv[:3] == ["docker", "ps", "-aq"] and "--filter" in argv:
+                out = "new-container\n" if used_during_collection and argv[-1] == "ancestor=old" else ""
+            elif argv[:2] == ["docker", "inspect"]:
+                out = "used\n"
+            else:
+                return super().run(argv, check)
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+    _gone, record, calls = node(Docker(), 0)
+    removed = [call for call in calls if call[:3] == ["docker", "image", "rm"]]
+    expected = [f"{repo}:expired-pre-ddddddd"]
+    if not used_during_collection:
+        expected.append(f"{repo}:latest-pre-2222222")
+    assert sorted(removed) == [["docker", "image", "rm", "--no-prune", ref] for ref in expected]
+    assert sorted(item["target"] for item in record["items"]) == expected
 
 
 def test_no_clean_up_while_an_image_is_built_and_no_build_begins_in_a_clean_up(node, tmp_path):
