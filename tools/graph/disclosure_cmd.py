@@ -121,9 +121,43 @@ def cmd_lift(args) -> None:
         cmd_scan(argparse.Namespace(commits=[sha], author=known.get("session")))
 
 
+def cmd_mark(args) -> None:
+    from .cli import _dashboard_json
+
+    [(sha, key, _title)] = _commits([args.commit])[:1] or _fail("no commit there")
+    blobs = []
+    if args.marked:
+        try:
+            raw = subprocess.run(
+                ["git", "diff-tree", "--root", "-m", "-r", "--raw", "--no-renames",
+                 "--no-commit-id", "--no-abbrev", "-z", sha, "--"],
+                capture_output=True, check=True,
+            ).stdout.split(b"\0")
+            # With rename detection off, each record has metadata and one path.
+            for meta in raw[:-1:2]:
+                _old_mode, mode, _old_blob, blob, _status = meta.split()
+                if mode.startswith((b"100", b"120")):
+                    blobs.append(blob.decode("ascii"))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            _fail("Git could not list the file versions for this change.")
+    result = _dashboard_json("POST", "/api/disclosure/mark", {
+        "key": key, "marked": args.marked, "blobs": sorted(set(blobs)),
+    }, timeout=30)
+    if result.get("marked") is not args.marked:
+        _fail(result.get("error") or "The publication mark could not be saved.")
+    print("Publication mark saved." if args.marked else "Publication mark cleared.")
+
+
 def register(subparsers) -> None:
     parser = subparsers.add_parser("disclosure", help="Check commits for private information before they are public")
     commands = parser.add_subparsers(dest="disclosure_command", required=True)
+    for name, marked, help_text in (
+        ("mark", True, "Mark a change and its file versions private"),
+        ("unmark", False, "Clear a private publication mark"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("commit")
+        command.set_defaults(func=cmd_mark, marked=marked)
     scan = commands.add_parser("scan", help="Queue the check for commits that have no verdict under today's rules",
                                description="Queue the check for commits that have no verdict yet, or that were "
                                            "judged by older rules than today's. It takes a "

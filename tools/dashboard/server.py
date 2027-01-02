@@ -221,6 +221,7 @@ from tools.dashboard import beads_home  # noqa: E402
 from tools.dashboard import session_visibility
 from tools.dashboard import vaulted_reads
 from tools.dashboard import web_push, web_push_routes
+from tools.disclosure import publish_marks as disclosure_publish_marks
 from tools.dashboard import image_build_worker
 from tools.dashboard import launch_failures, refused_signin
 from tools.dashboard import session_images_routes
@@ -18321,7 +18322,8 @@ async def _vm_push_signed(request, host: str) -> JSONResponse:
     clone, head = imported
     try:
         result = await asyncio.to_thread(push_signed.push_signed, session_name, repo_name,
-                                         branch, clone=clone, head=head)
+                                         branch, clone=clone, head=head,
+                                         read_marks=disclosure_publish_marks.reader())
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "branch": branch, "reasons": exc.reasons},
                             status_code=409)
@@ -18353,7 +18355,8 @@ async def api_worktree_push_signed(request):
         return JSONResponse({"error": "body must be {branch}"}, status_code=400)
     try:
         result = await asyncio.to_thread(push_signed.push_signed, session_name,
-                                         request.path_params["repo"], branch)
+                                         request.path_params["repo"], branch,
+                                         read_marks=disclosure_publish_marks.reader())
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "branch": branch, "reasons": exc.reasons},
                             status_code=409)
@@ -18376,6 +18379,13 @@ async def _publish_body(request) -> tuple[dict | None, JSONResponse | None]:
             or not isinstance(body.get("machine"), (str, type(None)))
             or not isinstance(body.get("replace", False), bool)):
         return None, JSONResponse({"error": "body must be {commit, machine?, replace?}"}, status_code=400)
+    # The body cannot supply a reviewer's identity.
+    body.pop("replace_by", None)
+    if body.get("replace"):
+        from tools.landing import routes as landing_routes
+
+        _pub, machine = await asyncio.to_thread(landing_routes._local)
+        body["replace_by"] = landing_routes._who(request, machine)
     return body, None
 
 
@@ -18399,7 +18409,8 @@ async def _publish_and_notify(session_name: str, repo_name: str, body: dict,
     try:
         result = await asyncio.to_thread(push_signed.publish, session_name, repo_name,
                                          body["commit"], clone=clone, head=head,
-                                         replace=body.get("replace", False))
+                                         replace=body.get("replace", False), replace_by=body.get("replace_by"),
+                                         read_marks=disclosure_publish_marks.reader())
     except push_signed.Refused as exc:
         return JSONResponse({"refused": True, "reasons": exc.reasons}, status_code=409)
     except push_signed.PushError as exc:
@@ -27755,6 +27766,8 @@ routes = [
     Route("/api/landing/{request_id}/{action}", _landing_routes.api_landing_act, methods=["POST"]),
     Route("/api/disclosure/verdicts", api_disclosure_verdicts, methods=["POST"]),
     Route("/api/disclosure/lift", api_disclosure_lift, methods=["POST"]),
+    Route(disclosure_publish_marks.MARK_PATH, disclosure_publish_marks.set_mark, methods=["POST"]),
+    Route(disclosure_publish_marks.STATE_PATH, disclosure_publish_marks.marks_for_publisher),
     Route("/api/dispatch/pause", api_dispatch_pause_get),
     Route("/api/dispatch/pause", api_dispatch_pause_post, methods=["POST"]),
     *use_control.routes,

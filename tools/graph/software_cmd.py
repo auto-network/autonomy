@@ -65,5 +65,5 @@ def register(subparsers) -> None:
     publish.add_argument("commit", nargs="?", default="HEAD", help="commit to publish (default: HEAD)")
     publish.add_argument("--machine", help="notify only this machine (a dashboard or a host)")
     publish.add_argument("--replace", action="store_true",
-                         help="publish although the commit does not contain dev's tip")
+                         help="replace dev's tip (reviewers only)")
     publish.set_defaults(func=cmd_publish)

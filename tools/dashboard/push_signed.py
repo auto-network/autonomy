@@ -100,17 +100,49 @@ def _on_github(clone: Path, url: str, env: dict, secrets) -> tuple[str | None, d
     return default, heads
 
 
-def _new_commits(clone: Path, head: str, there: Iterable[str]) -> list[str]:
-    """Commits of *head* that none of *there*, GitHub's own heads, contains,
-    oldest first. One of those that isn't in the copy takes nothing away."""
+def _outgoing_revisions(clone: Path, head: str, there: Iterable[str]) -> str:
+    """Use GitHub's heads that are present in the clone as exclusions."""
     listed = _git(clone, "cat-file", "--batch-check=%(objectname) %(objecttype)",
                   input="".join(f"{sha}\n" for sha in sorted(set(there))))[1]
     known = [f"^{line.split()[0]}" for line in listed.splitlines() if line.endswith(" commit")]
-    rc, out, err = _git(clone, "rev-list", "--reverse", "--stdin", whole=True,
-                        input="".join(f"{word}\n" for word in [head, *known]))
+    return "".join(f"{word}\n" for word in [head, *known])
+
+
+def _new_commits(clone: Path, revisions: str) -> list[str]:
+    rc, out, err = _git(clone, "rev-list", "--reverse", "--stdin", whole=True, input=revisions)
     if rc:
         raise Refused(f"could not list the branch's commits: {err}")
     return out.split()
+
+
+def _check_publish_marks(clone: Path, head: str, shas: list[str], revisions: str,
+                         read_marks, replace: bool, replace_by: str | None) -> None:
+    from tools.disclosure.scan_key import scan_key
+
+    try:
+        state = read_marks()
+        marks, reviewers = state["marks"], state["reviewers"]
+    except Exception:
+        raise Refused("Publication marks could not be read. Nothing was published.") from None
+
+    protected_blobs = {blob for blobs in marks.values() for blob in blobs}
+    try:
+        if marks:
+            with git_safe.lent(clone) as place:
+                if any(scan_key(Path(place), sha) in marks for sha in dict.fromkeys([*shas, head])):
+                    raise Refused("A reviewer marked a change in this history private.")
+        if protected_blobs:
+            rc, out, _ = _git(clone, "rev-list", "--objects", "--no-object-names", "--stdin",
+                              whole=True, input=revisions)
+            if rc:
+                raise Refused("Git could not verify the file versions in this push.")
+            if protected_blobs.intersection(out.split()):
+                raise Refused("A reviewer marked a file version in this history private.")
+    except (subprocess.SubprocessError, OSError, git_safe.RefusedCopy):
+        raise Refused("Git could not verify this history against publication marks.") from None
+
+    if replace and replace_by not in reviewers:
+        raise Refused("Only a reviewer can publish with --replace.")
 
 
 def _have_an_address(clone: Path, shas: list[str], org: str) -> None:
@@ -207,7 +239,8 @@ def push_signed(session: str, repo: str, branch: str, *,
                 policy_for=_workspace_policy,
                 worktrees_dir: Path = wm.WORKTREES_DIR, clone: Path | None = None,
                 head: str | None = None, target: str | None = None,
-                commit: str | None = None, _publishing: bool = False, replace: bool = False) -> dict:
+                commit: str | None = None, _publishing: bool = False, replace: bool = False,
+                replace_by: str | None = None, read_marks=None) -> dict:
     """Push *branch* of *session*'s *repo* worktree; raises Refused or PushError.
     *clone* is the managed clone to push from when the session has no
     worktree here: a microVM session's, its commits imported into it
@@ -249,20 +282,23 @@ def push_signed(session: str, repo: str, branch: str, *,
         if _git(clone, "merge-base", "--is-ancestor", commit, head)[0]:
             raise Refused(f"{commit[:12]} is not on {branch}")
         head = commit
-    slug = _github_origin(clone)
+    slug = _github_origin(clone).casefold()
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
     policy = policy_for(session, slug, org)
     profile = policy["profile"]
     ref = f"refs/heads/{target}"
+    public_repo = slug == PUBLISH_REPO
     deploy = is_deploy_ref(policy, slug, ref)
-    if deploy and not (_publishing and commit is not None):
+    if (deploy or (public_repo and target == PUBLISH_BRANCH)) and not (_publishing and commit is not None):
         # A deploy ref is reachable only through publish(), with its checks
         # (the slug pin, a full sha on the session's own branch): never by
         # naming it as a branch (security re-review, auto-fz19l).
         raise Refused(f"{target!r} is a branch machines build from; publish to it with "
                       f"`graph software publish`, not push-signed")
+    if _publishing and not deploy:
+        raise Refused(f"the workspace's commit policy forbids pushing {ref} on {slug}")
     url = remote_url(slug)
     # What the policy forbids in every case is refused before any credential.
     forbidden = [_intent_errors(policy, slug, ref, operation) for operation in _OPERATIONS]
@@ -300,10 +336,15 @@ def push_signed(session: str, repo: str, branch: str, *,
             raise Refused(f"{target} is at {before[:12]} on GitHub, which this copy does not have yet; "
                           "run fetch-origin first, then publish a commit that contains it")
         raise Refused(f"{target} has moved on to {before[:12]}, which {head[:12]} does not contain; "
-                      f"rebase onto it, or say --replace to put {head[:12]} in its place")
-    shas = _new_commits(clone, head, heads.values())
+                      f"rebase onto it, or have a reviewer publish with --replace")
+    revisions = _outgoing_revisions(clone, head, heads.values())
+    shas = _new_commits(clone, revisions)
+    if public_repo:
+        from tools.disclosure.publish_marks import local_reader
+
+        _check_publish_marks(clone, head, shas, revisions, read_marks or local_reader, replace, replace_by)
     _have_an_address(clone, shas, org)
-    if slug == PUBLISH_REPO and _disclosure_gate_on():
+    if public_repo and _disclosure_gate_on():
         from tools.disclosure import verdicts
 
         with git_safe.lent(clone) as place:
@@ -359,9 +400,9 @@ def publish_origin(session: str, repo: str, *, worktrees_dir: Path = wm.WORKTREE
     if clone is None:
         clone = _managed_clone(session, repo, worktrees_dir)
     slug = _github_origin(clone)
-    if slug != PUBLISH_REPO:
+    if slug.casefold() != PUBLISH_REPO:
         raise Refused(f"development builds are published to {PUBLISH_REPO} only, not {slug}")
-    return slug
+    return PUBLISH_REPO
 
 
 def publish(session: str, repo: str, commit: str, *, clone: Path | None = None,

@@ -16,6 +16,7 @@ from tools.dashboard.tests.test_push_signed import SESSION, World, commit, git
 from tools.graph.commit_policy import AUTONOMY_PROFILE, expand_commit_policy_payload
 
 SLUG = "auto-network/autonomy"
+REVIEWER = "reviewer@fixture"
 
 
 @pytest.fixture
@@ -26,6 +27,10 @@ def w(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, slug=SLUG)
     world.policy = expand_commit_policy_payload({"profile": AUTONOMY_PROFILE})
     git(world.wt, "checkout", "-q", f"session/{SESSION}")
+    from tools.disclosure import publish_marks
+
+    world.marks = {"marks": {}, "reviewers": [REVIEWER]}
+    monkeypatch.setattr(publish_marks, "local_reader", lambda: world.marks)
     return world
 
 
@@ -74,7 +79,7 @@ def test_two_publishes_of_unrelated_commits_both_apply(w):
     _publish(w, first)
     git(w.wt, "reset", "-q", "--hard", w.main0)          # the session rebased
     second = _ours(w, "b")                               # does not descend from first
-    result = _publish(w, second, replace=True)
+    result = _publish(w, second, replace=True, replace_by=REVIEWER)
     assert result["remote_sha_before"] == first and w.remote_sha("dev") == second
 
 
@@ -115,7 +120,7 @@ def test_a_publish_seen_late_is_leased_against_github_not_the_clone(w, tmp_path)
     elsewhere = commit(other, "elsewhere")
     git(other, "push", "-q", "origin", f"{elsewhere}:refs/heads/dev")
     sha = _ours(w, "a")
-    assert _publish(w, sha, replace=True)["remote_sha_before"] == elsewhere
+    assert _publish(w, sha, replace=True, replace_by=REVIEWER)["remote_sha_before"] == elsewhere
     assert w.remote_sha("dev") == sha
 
 
@@ -231,7 +236,7 @@ def test_the_intent_validated_is_the_concrete_ref_update(w, monkeypatch):
     second = _ours(w, "b")
     _publish(w, second)
     git(w.wt, "reset", "-q", "--hard", w.main0)
-    _publish(w, _ours(w, "c"), replace=True)
+    _publish(w, _ours(w, "c"), replace=True, replace_by=REVIEWER)
     # each push first asks for all three whether any is allowed at all
     assert seen[3::4] == [(SLUG, "refs/heads/dev", "create_new_ref"),
                     (SLUG, "refs/heads/dev", "fast_forward_existing_ref"),
@@ -332,7 +337,7 @@ def _route(monkeypatch, *, publish=None, targets=None, origin=None):
     monkeypatch.setattr(software_publish, "targets",
                         targets or (lambda org, slug, machine: [{"machine": "SJC-2"}]))
 
-    def fake_publish(session, repo, commit, clone=None, head=None, replace=False):
+    def fake_publish(session, repo, commit, clone=None, head=None, replace=False, **_kwargs):
         pushed.append((session, repo, commit, replace))
         return {"pushed": True, "branch": "dev", "remote_sha_after": commit}
 
@@ -361,16 +366,22 @@ def test_the_route_replaces_only_when_told(monkeypatch):
 
 
 @pytest.mark.parametrize("replace, status", [(True, None), (False, None), ("yes", 400), (None, 400)])
-def test_replace_is_a_yes_or_no(replace, status):
+def test_replace_is_a_yes_or_no(replace, status, monkeypatch):
     from tools.dashboard import server
+    from tools.landing import routes as landing
+
+    monkeypatch.setattr(landing, "_local", lambda: ("machine", "fixture"))
+    monkeypatch.setattr(landing, "_who", lambda request, machine: REVIEWER)
 
     class Request:
         async def body(self):
-            return json.dumps({"commit": "abc", "replace": replace}).encode()
+            return json.dumps({"commit": "abc", "replace": replace, "replace_by": "forged"}).encode()
 
     body, error = asyncio.run(server._publish_body(Request()))
     assert (error.status_code if error else None) == status
     assert status or body["replace"] is replace
+    if not status:
+        assert body.get("replace_by") == (REVIEWER if replace else None)
 
 
 def test_an_unknown_machine_refuses_before_anything_is_pushed(monkeypatch):
@@ -498,6 +509,64 @@ def test_another_repositorys_push_is_not_checked(w, gate):
                                    org_for=lambda s: "acme-org", token_for=w.token_for,
                                    policy_for=w.policy_for)["pushed"]
     assert gate.asked == []
+
+
+@pytest.mark.parametrize("form", ["original", "rebased", "squashed", "replace"])
+def test_private_content_cannot_be_published_with_the_scanner_off(w, gate, form):
+    from tools.disclosure.scan_key import scan_key
+
+    gate.on = False
+    before = None
+    if form == "replace":
+        before = _ours(w, "Publish an ordinary change first")
+        _publish(w, before)
+        git(w.wt, "reset", "-q", "--hard", w.main0)
+    (w.wt / "fixture.txt").write_text("Invented content for a publication test.\n")
+    git(w.wt, "add", "fixture.txt")
+    marked = _ours(w, "Add a test fixture")
+    key = scan_key(w.wt, marked)
+    w.marks["marks"][key] = (
+        [git(w.wt, "rev-parse", f"{marked}:fixture.txt")] if form == "squashed" else []
+    )
+    if form == "rebased":
+        git(w.wt, "reset", "-q", "--hard", w.main0)
+        _ours(w, "Different parent")
+        git(w.wt, "cherry-pick", marked)
+        assert git(w.wt, "rev-parse", "HEAD") != marked
+    elif form == "squashed":
+        git(w.wt, "reset", "-q", "--soft", w.main0)
+        (w.wt / "extra.txt").write_text("Another invented file.\n")
+        git(w.wt, "add", "extra.txt")
+        _ours(w, "A different change with the test fixture")
+        assert scan_key(w.wt, git(w.wt, "rev-parse", "HEAD")) != key
+
+    sha = git(w.wt, "rev-parse", "HEAD")
+    with pytest.raises(push_signed.Refused, match="marked .* private"):
+        _publish(w, sha, replace=(form == "replace"), replace_by=REVIEWER)
+    assert w.remote_sha("dev") == before
+    assert gate.asked == []
+
+
+def test_unreadable_marks_stop_an_ordinary_publish(w, gate, monkeypatch):
+    from tools.disclosure import publish_marks
+
+    def unavailable():
+        raise publish_marks.MarksUnavailable()
+
+    gate.on = False
+    monkeypatch.setattr(publish_marks, "local_reader", unavailable)
+    with pytest.raises(push_signed.Refused, match="Publication marks could not be read"):
+        _publish(w, _ours(w, "Ordinary change"))
+    assert w.remote_sha("dev") is None
+
+
+def test_a_publisher_cannot_replace_dev_without_being_a_reviewer(w):
+    _publish(w, _ours(w, "Ordinary change"))
+    before = w.remote_sha("dev")
+    git(w.wt, "reset", "-q", "--hard", w.main0)
+    with pytest.raises(push_signed.Refused, match="Only a reviewer"):
+        _publish(w, _ours(w, "Other ordinary change"), replace=True, replace_by="author@fixture")
+    assert w.remote_sha("dev") == before
 
 
 @pytest.mark.parametrize("machine, notified, code", [
