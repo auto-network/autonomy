@@ -6,7 +6,7 @@ and every host of the organization to update now, or only NAME
 (graph://2018893a-478 §3.1). Any agent session may run it, with no approval
 (R15). It prints each machine's receipt and exits; it does not wait for the
 updates (R14): each machine's update-status shows its phase. A commit that
-does not contain dev's tip is refused unless --replace is given.
+does not contain dev's tip is refused unless a reviewer uses --replace.
 """
 
 from __future__ import annotations
@@ -43,6 +43,8 @@ def cmd_publish(args) -> None:
         sys.exit(1)
     print(f"  published {commit[:12]} to {out['branch']} "
           f"({len(out.get('commits') or [])} new commit(s); was {(out.get('remote_sha_before') or 'absent')[:12]})")
+    if "publication_marks_read" in out:
+        print(f"  Read {out['publication_marks_read']} publication mark(s).")
     untold = []
     for receipt in out.get("notified") or []:
         reply = receipt.get("reply") or {}

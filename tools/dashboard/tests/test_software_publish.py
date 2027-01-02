@@ -54,6 +54,7 @@ def test_publish_pushes_the_commit_to_dev(w):
     assert (result["pushed"], result["branch"], result["remote_sha_before"], result["remote_sha_after"]) == (
         True, "dev", None, sha)
     assert [c["sha"] for c in result["commits"]] == [sha]
+    assert result["publication_marks_read"] == 0
     assert w.remote_sha("dev") == sha and w.remote_sha("main") == w.main0
 
 
@@ -431,7 +432,7 @@ def test_the_cli_publishes_head_by_default_and_passes_machine(w, monkeypatch, ca
     def fake_json(method, path, payload=None, *, timeout=15):
         sent.append((method, path, payload))
         return {"pushed": True, "branch": "dev", "commits": [{"sha": sha}], "remote_sha_before": None,
-                "notified": [{"machine": "SJC-2", "kind": "dashboard", "ok": True, "reply": {"started": True}},
+                "publication_marks_read": 0, "notified": [{"machine": "SJC-2", "kind": "dashboard", "ok": True, "reply": {"started": True}},
                              {"machine": "SJC-3", "kind": "host", "ok": True, "reply": {"queued": True}}]}
 
     monkeypatch.setattr(cli, "_dashboard_json", fake_json)
@@ -439,6 +440,7 @@ def test_the_cli_publishes_head_by_default_and_passes_machine(w, monkeypatch, ca
     assert sent == [("POST", f"/api/worktrees/{SESSION}/autonomy/publish", {"commit": sha, "machine": "SJC-2", "replace": False})]
     out = capsys.readouterr().out
     assert f"published {sha[:12]} to dev (1 new commit(s)" in out
+    assert "Read 0 publication mark(s)." in out
     assert "dashboard SJC-2: started" in out and "host SJC-3: queued" in out
 
 
@@ -501,13 +503,17 @@ def test_with_the_switch_off_nothing_is_asked(w, gate):
     assert _publish(w, _ours(w, "a"))["pushed"] and gate.asked == []
 
 
-def test_another_repositorys_push_is_not_checked(w, gate):
-    w.move_clone("github.com/acme/app.git")
-    w.policy = {**w.policy, "push_requirement": "required", "ref_update_permissions": "direct_target_allowed"}
+def test_another_repository_uses_its_case_sensitive_policy_key(w, gate):
+    slug = "Acme/Widgets"
+    w.move_clone(f"github.com/{slug}.git")
+    policy = {**w.policy, "push_requirement": "required", "ref_update_permissions": "direct_target_allowed"}
+    policies = {f"repo:{slug}": policy}
     _ours(w, "a")
-    assert push_signed.push_signed(SESSION, "app", f"session/{SESSION}", worktrees_dir=w.worktrees,
-                                   org_for=lambda s: "acme-org", token_for=w.token_for,
-                                   policy_for=w.policy_for)["pushed"]
+    assert push_signed.push_signed(
+        SESSION, "app", f"session/{SESSION}", worktrees_dir=w.worktrees,
+        org_for=lambda s: "acme-org", token_for=w.token_for,
+        policy_for=lambda _session, name, _org: policies[f"repo:{name}"],
+    )["pushed"]
     assert gate.asked == []
 
 
@@ -545,6 +551,49 @@ def test_private_content_cannot_be_published_with_the_scanner_off(w, gate, form)
         _publish(w, sha, replace=(form == "replace"), replace_by=REVIEWER)
     assert w.remote_sha("dev") == before
     assert gate.asked == []
+
+
+def test_marked_patch_with_a_new_message_and_different_blob_is_refused(w, gate):
+    from tools.disclosure.scan_key import scan_key
+
+    gate.on = False
+    path = w.wt / "fixture.txt"
+    context = "".join(f"Fixture line {n}\n" for n in range(20))
+    path.write_text("Original heading\n" + context)
+    git(w.wt, "add", path.name)
+    base = _ours(w, "Add a fixture")
+    _publish(w, base)
+
+    path.write_text("Changed heading\n" + context)
+    git(w.wt, "add", path.name)
+    marked = _ours(w, "Change the heading")
+    key = scan_key(w.wt, marked)
+    blob = git(w.wt, "rev-parse", f"{marked}:{path.name}")
+    w.marks["marks"][key] = [blob]
+
+    git(w.wt, "reset", "-q", "--hard", base)
+    path.write_text("Original heading\n" + context + "Another ending\n")
+    git(w.wt, "add", path.name)
+    _ours(w, "Extend the fixture")
+    git(w.wt, "cherry-pick", marked)
+    git(w.wt, "commit", "--amend", "-m", "Reword the heading change")
+    tip = git(w.wt, "rev-parse", "HEAD")
+    new_key = scan_key(w.wt, tip)
+    assert new_key != key and new_key.partition(".")[0] == key.partition(".")[0]
+    assert git(w.wt, "rev-parse", f"{tip}:{path.name}") != blob
+    with pytest.raises(push_signed.Refused, match="marked a change"):
+        _publish(w, tip)
+    assert w.remote_sha("dev") == base
+
+
+def test_a_marked_empty_patch_does_not_block_other_empty_commits(w):
+    from tools.disclosure.scan_key import scan_key
+
+    marked = _ours(w, "Keep this commit message private")
+    w.marks["marks"][scan_key(w.wt, marked)] = []
+    git(w.wt, "reset", "-q", "--hard", w.main0)
+    result = _publish(w, _ours(w, "Public empty commit"))
+    assert result["pushed"] and result["publication_marks_read"] == 1
 
 
 def test_unreadable_marks_stop_an_ordinary_publish(w, gate, monkeypatch):

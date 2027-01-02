@@ -116,8 +116,8 @@ def _new_commits(clone: Path, revisions: str) -> list[str]:
 
 
 def _check_publish_marks(clone: Path, head: str, shas: list[str], revisions: str,
-                         read_marks, replace: bool, replace_by: str | None) -> None:
-    from tools.disclosure.scan_key import scan_key
+                         read_marks, replace: bool, replace_by: str | None) -> int:
+    from tools.disclosure.scan_key import EMPTY_DIFF, scan_key
 
     try:
         state = read_marks()
@@ -125,12 +125,15 @@ def _check_publish_marks(clone: Path, head: str, shas: list[str], revisions: str
     except Exception:
         raise Refused("Publication marks could not be read. Nothing was published.") from None
 
+    protected_patches = {key.partition(".")[0] for key in marks} - {EMPTY_DIFF}
     protected_blobs = {blob for blobs in marks.values() for blob in blobs}
     try:
         if marks:
             with git_safe.lent(clone) as place:
-                if any(scan_key(Path(place), sha) in marks for sha in dict.fromkeys([*shas, head])):
-                    raise Refused("A reviewer marked a change in this history private.")
+                for sha in dict.fromkeys([*shas, head]):
+                    key = scan_key(Path(place), sha)
+                    if key in marks or key.partition(".")[0] in protected_patches:
+                        raise Refused("A reviewer marked a change in this history private.")
         if protected_blobs:
             rc, out, _ = _git(clone, "rev-list", "--objects", "--no-object-names", "--stdin",
                               whole=True, input=revisions)
@@ -143,6 +146,7 @@ def _check_publish_marks(clone: Path, head: str, shas: list[str], revisions: str
 
     if replace and replace_by not in reviewers:
         raise Refused("Only a reviewer can publish with --replace.")
+    return len(marks)
 
 
 def _have_an_address(clone: Path, shas: list[str], org: str) -> None:
@@ -282,7 +286,9 @@ def push_signed(session: str, repo: str, branch: str, *,
         if _git(clone, "merge-base", "--is-ancestor", commit, head)[0]:
             raise Refused(f"{commit[:12]} is not on {branch}")
         head = commit
-    slug = _github_origin(clone).casefold()
+    slug = _github_origin(clone)
+    if slug.casefold() == PUBLISH_REPO:
+        slug = PUBLISH_REPO
     org = org_for(session)
     if not org:
         raise Refused(f"the organization of session {session!r} could not be determined")
@@ -339,10 +345,13 @@ def push_signed(session: str, repo: str, branch: str, *,
                       f"rebase onto it, or have a reviewer publish with --replace")
     revisions = _outgoing_revisions(clone, head, heads.values())
     shas = _new_commits(clone, revisions)
+    marks_read = {}
     if public_repo:
         from tools.disclosure.publish_marks import local_reader
 
-        _check_publish_marks(clone, head, shas, revisions, read_marks or local_reader, replace, replace_by)
+        marks_read["publication_marks_read"] = _check_publish_marks(
+            clone, head, shas, revisions, read_marks or local_reader, replace, replace_by,
+        )
     _have_an_address(clone, shas, org)
     if public_repo and _disclosure_gate_on():
         from tools.disclosure import verdicts
@@ -371,7 +380,7 @@ def push_signed(session: str, repo: str, branch: str, *,
                 session, repo, target, (before or "new")[:12], head[:12], len(shas),
                 len(verified), org)
     return {"pushed": True, "branch": target, "remote_sha_before": before,
-            "remote_sha_after": head, "commits": verified or [{"sha": s} for s in shas]}
+            "remote_sha_after": head, "commits": verified or [{"sha": s} for s in shas], **marks_read}
 
 
 #: The branch a development build is published to: the channel the
