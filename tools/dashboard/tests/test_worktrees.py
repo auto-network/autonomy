@@ -5276,7 +5276,7 @@ class TestAutomaticReviewTrackingRoutes:
         monkeypatch.setattr(server, "_start_review_tracking",
                             lambda s, r, *, reason: started.append((s, r, reason)))
         monkeypatch.setattr(push_signed, "push_signed",
-                            lambda s, r, b: {"pushed": True, "branch": b})
+                            lambda s, r, b, **_: {"pushed": True, "branch": b})
 
         resp = test_client.post("/api/worktrees/auto-x/app/push-signed",
                                 json={"branch": "feature"})
@@ -5291,7 +5291,7 @@ class TestAutomaticReviewTrackingRoutes:
         monkeypatch.setattr(server, "_start_review_tracking",
                             lambda s, r, *, reason: started.append((s, r, reason)))
 
-        def refuse(s, r, b):
+        def refuse(s, r, b, **_):
             raise push_signed.Refused("unsigned")
 
         monkeypatch.setattr(push_signed, "push_signed", refuse)

@@ -5,7 +5,7 @@ import re
 from tools.graph.schemas.disclosure_verdict import KEY_RE
 from tools.graph.schemas.registry import (
     SchemaValidationError, SettingSchema, field, home, keyed_per_entity,
-    publication_band, signer, written_by,
+    own_computers_only, publication_band, signer, written_by,
 )
 
 SET_ID = "autonomy.disclosure.mark"
@@ -14,6 +14,7 @@ BLOB_ID = re.compile(r"[0-9a-f]{40}")
 
 
 @home("organization")
+@own_computers_only
 @publication_band(min="raw", max="raw")
 @keyed_per_entity(key_strategy="disclosure_scan_key")
 @written_by("dashboard")

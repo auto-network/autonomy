@@ -276,6 +276,7 @@ def test_the_process_that_serves_others_knows_the_plugins_sets():
         [sys.executable, "-c", "from tools.network.fleet_sync.projection import member_set_ids; print(*sorted(member_set_ids()))"],
         capture_output=True, text=True, check=True).stdout.split())
     assert "autonomy.workspace" in goes
+    assert "autonomy.disclosure.mark" not in goes
     assert not goes & {"session.message", "session.message.reply", "session.ask", "session.ask.answer", "session.overview",
                        "session.say", "session.say.read", "mission.chat", "dashboard.voice-notes.note", "a.set.nobody.declared"}
 
