@@ -40,6 +40,7 @@ class FakeDocker:
         self.base_builds = 0
         self.needs_gb = 0
         self.built_from: dict[str, str] = {}
+        self.sizes: dict[str, int] = {}
         self.build_help = "  -m, --memory bytes   Memory limit"
 
     def __call__(self, cmd, capture_output, text, timeout=None, cwd=None):
@@ -66,6 +67,9 @@ class FakeDocker:
             if any(r in self.missing or (self.image_missing and "/" in r) for r in refs):
                 return SimpleNamespace(returncode=1, stdout="",
                                        stderr="No such image")
+            if cmd[4] == "{{.Size}}" and self.sizes:
+                return SimpleNamespace(returncode=0, stderr="", stdout="".join(
+                    f"{self.sizes.get(r, 0)}\n" for r in refs))
             if image_builder.BUILT_FROM in cmd[4]:
                 return SimpleNamespace(returncode=0, stderr="", stdout="".join(
                     self.built_from.get(r, "") + "\n" for r in refs))
@@ -1354,3 +1358,67 @@ def test_a_start_takes_the_failure_of_the_build_it_waited_for(stores, tmp_path):
     assert len([c for c in docker.calls if c[1] == "build"]) == 1
     build(starting=True)  # started again, it is built again
     assert len([c for c in docker.calls if c[1] == "build"]) == 2
+
+
+def test_large_renewal_waits_for_its_week_and_a_quiet_hour(stale, repo, stores, monkeypatch):
+    key = "autonomy:a"
+    stale.sizes["autonomy/a"] = 40 * image_builder._GIB
+    now = image_builder.datetime.now(image_builder.timezone.utc)
+    stores.status[key] = {
+        "content_hash": SHA_OF("FROM autonomy-session"),
+        "digest": "sha256:old-workspace",
+        "base": "sha256:old-base",
+        "built_at": (now - image_builder.timedelta(days=6)).isoformat(),
+    }
+    monkeypatch.setattr(image_builder, "_quiet_for_large_renewal", lambda now: False)
+
+    kwargs = dict(repo_root=repo, runner=stale, background=True)
+    result = image_builder.build_workspace("autonomy", "a", **kwargs)
+    assert result.detail == image_builder.LARGE_IMAGE_RECENT and result.again_at
+    assert not builds(stale)
+
+    stores.status[key]["built_at"] = (now - image_builder.timedelta(days=8)).isoformat()
+    result = image_builder.build_workspace("autonomy", "a", **kwargs)
+    assert result.detail == image_builder.LARGE_IMAGE_ACTIVE
+    assert not builds(stale)
+
+    monkeypatch.setattr(image_builder, "_quiet_for_large_renewal", lambda now: True)
+    assert image_builder.build_workspace("autonomy", "a", **kwargs).action == "built"
+
+
+def test_large_image_start_waits_for_three_times_its_size(stale, repo, machine):
+    stale.sizes["autonomy/a"] = 40 * image_builder._GIB
+    machine.disk = (1000, 119)
+    result = image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, starting=True)
+    assert result.action == "waiting"
+    assert "120 GB" in result.detail
+    assert not builds(stale)
+
+    machine.disk = (1000, 120)
+    result = image_builder.build_workspace("autonomy", "a", repo_root=repo, runner=stale, starting=True)
+    assert result.action == "built"
+
+@pytest.mark.parametrize("has_build_date", [True, False])
+def test_fortnight_old_large_image_can_renew_without_a_quiet_hour(
+    stale, repo, stores, machine, monkeypatch, has_build_date,
+):
+    now = image_builder.datetime.now(image_builder.timezone.utc)
+    stores.status["autonomy:a"] = {
+        "content_hash": SHA_OF("FROM autonomy-session"),
+        "digest": "sha256:old-workspace",
+        "base": "sha256:old-base",
+        "built_at": (now - image_builder.timedelta(days=15)).isoformat() if has_build_date else "",
+    }
+    stale.sizes["autonomy/a"] = 40 * image_builder._GIB
+    monkeypatch.setattr(image_builder, "_quiet_for_large_renewal", lambda now: pytest.fail("must not wait for quiet"))
+    kwargs = dict(repo_root=repo, runner=stale, background=True)
+
+    machine.leases = [{"expires_at": image_builder.time.time() + 100,
+                       "selector_count": image_builder.FULL_PASS_SELECTORS}]
+    assert "full test pass" in image_builder.build_workspace("autonomy", "a", **kwargs).detail
+    machine.leases = []
+    machine.disk = (1000, 119)
+    assert "120 GB" in image_builder.build_workspace("autonomy", "a", **kwargs).detail
+    assert not builds(stale)
+    machine.disk = (1000, 120)
+    assert image_builder.build_workspace("autonomy", "a", **kwargs).action == "built"

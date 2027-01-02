@@ -245,22 +245,57 @@ def _disk(runner) -> tuple[int, int] | None:
     return usage.total, usage.free
 
 
-def too_little_space(images, *, absent: bool, runner=subprocess.run) -> str | None:
+LARGE_IMAGE_BYTES = 20 * _GIB
+LARGE_RENEWAL_INTERVAL = timedelta(days=7)
+LARGE_WAIT_AT_MOST = timedelta(days=14)
+QUIET_HOUR_S = 3600
+LARGE_IMAGE_ACTIVE = "This large image waits for an hour without session activity."
+LARGE_IMAGE_RECENT = "This large image waits until a week has passed since its last build."
+
+
+def _quiet_for_large_renewal(now: datetime) -> bool:
+    """Whether any local session ran a turn or had activity in the past hour."""
+    from tools.dashboard.dao import dashboard_db
+
+    try:
+        busy = dashboard_db.get_conn().execute(
+            "SELECT 1 FROM tmux_sessions WHERE last_activity >= ? "
+            "OR (state NOT IN ('ENDED','FAILED') AND activity_state IN ('working','thinking')) LIMIT 1",
+            (now.timestamp() - QUIET_HOUR_S,),
+        ).fetchone()
+    except Exception:
+        logger.warning("Cannot verify a quiet hour for large image renewal", exc_info=True)
+        return False
+    return busy is None
+
+
+def _image_size(image: str, runner) -> int:
+    result = _docker(["image", "inspect", "--format", "{{.Size}}", image],
+                     runner=runner, timeout=60)
+    size = (result.stdout or "").strip()
+    return int(size) if result.returncode == 0 and size.isdigit() else 0
+
+
+def too_little_space(images, *, absent: bool, runner=subprocess.run, size: int = 0) -> str | None:
     """Why building *images* would leave too little free disk space, or None.
     10 GB or a twentieth of the disk stays free; 2 GB when they are *absent*,
     because without them nothing starts."""
     disk = _disk(runner)
     if disk is None:
-        return None
+        return f"{NO_SPACE} Free space could not be measured." if size >= LARGE_IMAGE_BYTES else None
     total, free = disk
-    sizes = _docker(["image", "inspect", "--format", "{{.Size}}", *images],
-                    runner=runner, timeout=60).stdout or ""
-    writes = max([BUILD_WRITES, *(int(n) for n in sizes.split() if n.isdigit())])
+    if size:
+        writes = max(BUILD_WRITES, size)
+    else:
+        sizes = _docker(["image", "inspect", "--format", "{{.Size}}", *images],
+                        runner=runner, timeout=60).stdout or ""
+        writes = max([BUILD_WRITES, *(int(n) for n in sizes.split() if n.isdigit())])
     stays = 2 * _GIB if absent else max(10 * _GIB, total // 20)
-    if free >= writes + stays:
+    required = max(writes + stays, 3 * size if size >= LARGE_IMAGE_BYTES else 0)
+    if free >= required:
         return None
     return (f"{NO_SPACE} {free / _GIB:.0f} GB are free, "
-            f"and building needs {(writes + stays) / _GIB:.0f} GB")
+            f"and building needs {required / _GIB:.0f} GB")
 
 
 def _failure(proc, limit: int) -> str:
@@ -746,14 +781,35 @@ def _build_locked(
                                again_at=last.get("next_try_at") or "")
 
     absent = is_absent()
+    size = 0 if absent else _image_size(image, runner)
+    automatic_large_renewal = (
+        size >= LARGE_IMAGE_BYTES and background and not starting and not force
+        and last.get("content_hash") == content_hash
+    )
+    if automatic_large_renewal:
+        now = datetime.now(timezone.utc)
+        try:
+            built_at = datetime.fromisoformat(last["built_at"])
+            if built_at.tzinfo is None:
+                built_at = built_at.replace(tzinfo=timezone.utc)
+        except (KeyError, TypeError, ValueError):
+            built_at = now - LARGE_WAIT_AT_MOST
+        eligible = built_at + LARGE_RENEWAL_INTERVAL
+        if eligible > now:
+            return BuildResult(org, workspace_id, image, "waiting", LARGE_IMAGE_RECENT,
+                               again_at=eligible.isoformat())
+        if (held := full_test_pass()):
+            return BuildResult(org, workspace_id, image, "waiting", held)
+        if now - built_at < LARGE_WAIT_AT_MOST and not _quiet_for_large_renewal(now):
+            return BuildResult(org, workspace_id, image, "waiting", LARGE_IMAGE_ACTIVE)
     low, overdue = background and not absent, False
     if low and pause:
         return None
-    if low and not beside_tests:
+    if low and not beside_tests and not automatic_large_renewal:
         held, overdue = _wait_for_tests(last, lambda row: _write_status(org, workspace_id, row))
         if held:
             return BuildResult(org, workspace_id, image, "waiting", held)
-    no_space = too_little_space([image], absent=absent, runner=runner)
+    no_space = too_little_space([image], absent=absent, runner=runner, size=size)
     if no_space:
         return BuildResult(org, workspace_id, image, "failed" if absent else "waiting", no_space)
     reason = ("it is absent here" if absent else "it was asked for" if force
@@ -969,6 +1025,8 @@ def waits_for(why: str) -> str:
     as a sentence for the page."""
     if why.startswith(NO_SPACE):
         return f"It waits for free disk space:{why.removeprefix(NO_SPACE)}."
+    if why in (LARGE_IMAGE_ACTIVE, LARGE_IMAGE_RECENT):
+        return why
     return "It waits until the tests running on this computer are done."
 
 
