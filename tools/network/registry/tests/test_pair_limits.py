@@ -110,7 +110,7 @@ def test_the_places_carry_four_machines_and_bound_what_strangers_make_us_hold():
 
 def _rate(clock):
     unit = 1000         # in thousands of bytes, so that a burst holds a frame
-    rate = PairRate(org_rate=100 * unit, shared_rate=150 * unit, burst=1000 * unit,
+    rate = PairRate(org_rate=100 * unit, burst=1000 * unit,
                     kept=200 * unit, clock=clock)
 
     class _InThousands:
@@ -125,7 +125,7 @@ def _rate(clock):
     return _InThousands()
 
 
-def test_each_has_its_rate_and_strangers_share_one():
+def test_each_has_its_own_rate_whatever_the_others_send():
     now = [0.0]
     rate, paid = _rate(lambda: now[0]), Grant(MIB, 256, rate_bytes=500_000)
 
@@ -143,11 +143,24 @@ def test_each_has_its_rate_and_strangers_share_one():
     carried(["a", "b", "c"], DEFAULT_GRANT, 30)                 # use up the bursts
     alone = carried(["a"], DEFAULT_GRANT, 30)["a"]
     assert 2900 <= alone <= 3300
-    carried(["a", "b", "c"], DEFAULT_GRANT, 15)     # the shared one filled up meanwhile
-    together = carried(["a", "b", "c"], DEFAULT_GRANT, 30)
-    assert 4300 <= sum(together.values()) <= 4800               # 150 a second, not 300
+    many = ["a", *(f"org-{n}" for n in range(30))]
+    carried(many, DEFAULT_GRANT, 30)                            # all without a burst left
+    together = carried(many, DEFAULT_GRANT, 30)
+    assert all(2900 <= done <= 3300 for done in together.values())      # thirty others slow nobody
     carried(["p"], paid, 5)
-    assert 14_500 <= carried(["p"], paid, 30)["p"] <= 15_500    # outside the shared one
+    assert 14_500 <= carried(["p"], paid, 30)["p"] <= 15_500    # as its grant says
+
+
+def test_as_it_is_delivered_ten_free_ones_each_have_their_full_speed():
+    now, orgs = [0.0], [f"org-{n}" for n in range(10)]
+    rate = PairRate(clock=lambda: now[0])
+    for org in orgs:
+        rate.spend(org, DEFAULT_GRANT, 256 * MIB)               # the bursts are gone
+    now[0] = 10.0
+    for org in orgs:
+        assert rate.wait_for(org, DEFAULT_GRANT, 80 * MIB, sync=False) == 0
+        rate.spend(org, DEFAULT_GRANT, 80 * MIB)                # ten seconds at 8 MiB
+        assert rate.wait_for(org, DEFAULT_GRANT, MIB, sync=False) > 0
 
 
 def test_a_burst_that_could_never_carry_a_frame_is_refused():
@@ -174,7 +187,7 @@ async def test_slowed_data_waits_and_steering_and_controls_go_ahead():
     hub = TunnelHub()
     now = [0.0]
     broker = _broker(hub, rate=PairRate(
-        org_rate=FRAME, shared_rate=FRAME, burst=4 * FRAME, kept=2 * FRAME, clock=lambda: now[0]))
+        org_rate=FRAME, burst=4 * FRAME, kept=2 * FRAME, clock=lambda: now[0]))
     a, b = _two(hub, "org-a")
     sync = await opened(broker, a, b)
     steer = broker.pair((await broker.open(
@@ -203,12 +216,12 @@ def ds_open_ok(leg):
 
 
 def test_ten_at_full_speed_each_get_their_part():
-    """Ten organizations ask for more than the shared rate gives; nobody is
-    left behind, though each has a sender of its own and they don't queue."""
+    """Ten organizations send as fast as they may; nobody is left behind,
+    though each has a sender of its own and they don't queue."""
     async def run():
         hub = TunnelHub()
         broker = _broker(hub, rate=PairRate(
-            org_rate=100 * FRAME, shared_rate=200 * FRAME, burst=2 * FRAME, kept=0))
+            org_rate=20 * FRAME, burst=2 * FRAME, kept=0))
         pairs, tasks = [], []
         for n in range(10):
             a, b = _two(hub, f"org-{n}")
@@ -243,7 +256,7 @@ def test_ten_at_full_speed_each_get_their_part():
 @pytest.mark.asyncio
 async def test_a_wait_ends_by_itself():
     hub = TunnelHub()
-    broker = _broker(hub, rate=PairRate(org_rate=20 * FRAME, shared_rate=20 * FRAME,
+    broker = _broker(hub, rate=PairRate(org_rate=20 * FRAME,
                                         burst=FRAME, kept=0))
     a, b = _two(hub, "org-a")
     pair = await opened(broker, a, b)
@@ -316,7 +329,7 @@ def test_one_pushes_and_the_other_goes_on():
     port = _free_port()
     with _live_registry(port) as app:
         broker = app.state.directed_streams
-        broker.rate = PairRate(org_rate=4 * MIB, shared_rate=16 * MIB, burst=MIB, kept=MIB // 4)
+        broker.rate = PairRate(org_rate=4 * MIB, burst=MIB, kept=MIB // 4)
         loud, quiet = asyncio.run(_push(port))
     print(f"\n[pair limits] loud {loud:.1f} MiB/s, quiet {quiet}")
     assert loud <= 4 * 1.3                      # it is held to its rate
