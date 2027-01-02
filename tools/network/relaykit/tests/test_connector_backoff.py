@@ -7,6 +7,7 @@ import logging
 
 from tools.network.idkit import KeyPair
 from tools.network.relaykit import connector as connector_module
+from tools.network.relaykit.close_codes import CAPACITY_RETRY_S, CLOSE_RELAY_CAPACITY
 from tools.network.relaykit.connector import TunnelConnector
 
 
@@ -191,3 +192,29 @@ def test_connected_tunnel_starts_keeper_before_any_host_is_desired(monkeypatch):
 
     asyncio.run(connector.run())
     assert keeper_started.is_set()
+
+
+def test_capacity_refusal_waits_a_minute_and_stop_interrupts_it(monkeypatch):
+    connector = _connector()
+    clock = _Clock()
+    _install_common_fakes(monkeypatch, connector, clock)
+
+    class CapacityClose(ConnectionError):
+        code = CLOSE_RELAY_CAPACITY
+
+    async def handshake(_ws):
+        raise CapacityClose()
+
+    wait_for = asyncio.wait_for
+
+    async def stop_during_retry(event, timeout):
+        assert timeout == CAPACITY_RETRY_S
+        connector.stop()
+        await wait_for(event, 0.1)
+
+    connector._handshake = handshake
+    monkeypatch.setattr(connector_module.asyncio, "wait_for", stop_during_retry)
+    asyncio.run(connector.run())
+
+    assert connector._tunnel_state["last_disconnect"]["close_code"] == CLOSE_RELAY_CAPACITY
+    assert connector._tunnel_state["reconnect_attempts"] == 1

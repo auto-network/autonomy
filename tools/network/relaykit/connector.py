@@ -83,7 +83,9 @@ from .fleet_stream_wire import (
     CAP_SESSION_CONTROL,
     DIRECTED_CAPABILITIES,
 )
+from .close_codes import CAP_CAPACITY_RETRY, CAPACITY_RETRY_S, CLOSE_RELAY_CAPACITY
 from .hello import (
+    MAX_CAPS,
     HELLO_VERSION_2,
     HELLO_VERSION_3,
     build_tunnel_hello_v2,
@@ -1111,10 +1113,16 @@ class TunnelConnector:
                 self._note_disconnected(disconnect_exc, served_for, None)
                 self._log_disconnect(disconnect_exc, served_for, None)
                 return
-            retry_delay = backoff * (1 + random.random() * 0.25)
+            at_capacity = getattr(disconnect_exc, "code", None) == CLOSE_RELAY_CAPACITY
+            retry_floor = CAPACITY_RETRY_S if at_capacity else backoff
+            retry_delay = retry_floor * (1 + random.random() * 0.25)
             self._note_disconnected(disconnect_exc, served_for, retry_delay)
             self._log_disconnect(disconnect_exc, served_for, retry_delay)
-            await asyncio.sleep(retry_delay)
+            if at_capacity:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stop.wait(), retry_delay)
+            else:
+                await asyncio.sleep(retry_delay)
             backoff = min(backoff * 2, self._max_backoff)
 
     def _reset_failure_log_suppression(self) -> None:
@@ -1178,10 +1186,13 @@ class TunnelConnector:
                 raise ConnectionError(
                     "refusing organization tunnel without membership proof"
                 )
+        caps = self._caps
+        if CAP_CAPACITY_RETRY not in caps and len(caps) < MAX_CAPS:
+            caps = (*caps, CAP_CAPACITY_RETRY)
         if self._membership_proof_for is not None:
             await ws.send(build_tunnel_hello_v3(
                 self._key, self._cert, machine_key=self._machine_key,
-                org=self._org, ts=int(time.time()), caps=self._caps,
+                org=self._org, ts=int(time.time()), caps=caps,
                 membership_proof=proof,
                 machine_hello_domain=SERVING_MACHINE_HELLO_DOMAIN,
             ))
@@ -1189,7 +1200,7 @@ class TunnelConnector:
         elif self._machine_key is not None:
             await ws.send(build_tunnel_hello_v2(
                 self._key, self._cert, machine_key=self._machine_key,
-                org=self._org, ts=int(time.time()), caps=self._caps,
+                org=self._org, ts=int(time.time()), caps=caps,
                 machine_hello_domain=SERVING_MACHINE_HELLO_DOMAIN,
             ))
             expected_version = HELLO_VERSION_2

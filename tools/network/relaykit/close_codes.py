@@ -50,6 +50,9 @@ CLOSE_OPEN_FAILED = 4429           # the relay could not open the channel on the
 CLOSE_PUBLISHER_OFFLINE = 4430     # fresh link: the machine that published it has no tunnel
 CLOSE_NO_COVERING_MEMBER = 4431    # no member has synced this link's rows yet, and its publisher has no tunnel
 CLOSE_ORG_BLOCKED = 4432           # the organization is blocked on this network by the people who run it
+CLOSE_RELAY_CAPACITY = 4433
+CAP_CAPACITY_RETRY = "capacity-retry/1"
+CAPACITY_RETRY_S = 60
 CLOSE_CHANNEL_NOT_SERVED = 4505    # the connector closed before serving one byte
 
 # ── connector-authored ────────────────────────────────────────────────────
@@ -120,6 +123,10 @@ class CloseMeaning:
 
 
 MEANINGS: dict[int, CloseMeaning] = {
+    CLOSE_RELAY_CAPACITY: CloseMeaning(
+        "network is full", "The network is full right now.",
+        "This computer tries again in about a minute.",
+    ),
     CLOSE_ORG_BLOCKED: CloseMeaning(
         "organization blocked",
         "the people who run this network have blocked this organization: its "
