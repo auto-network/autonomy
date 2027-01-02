@@ -91,6 +91,8 @@ class MountSpec:
     #: The launcher chose this source itself (machine_reach.Ours); one out of
     #: a workspace's row it did not.
     ours: bool = False
+    #: The volume already supplies this file. Do not copy image data into it.
+    volume_nocopy: bool = False
 
     @property
     def dest(self) -> str:
@@ -98,7 +100,7 @@ class MountSpec:
 
 
 def mount_spec(source, container_spec: str, required: bool = True,
-               bind_refuse_missing: bool = False) -> MountSpec:
+               bind_refuse_missing: bool = False, *, volume_nocopy: bool = False) -> MountSpec:
     """Build a MountSpec with its origin DERIVED from the source path
     (classify_origin), so no call site can mislabel a platform path as HOST.
 
@@ -113,7 +115,8 @@ def mount_spec(source, container_spec: str, required: bool = True,
     refuse = bind_refuse_missing or getattr(container_spec, "bind_refuse_missing", False)
     origin = Origin.HOST if refuse else classify_origin(source)
     propagation = getattr(container_spec, "bind_propagation", "rslave")
-    return MountSpec(str(source), container_spec, origin, required, refuse, propagation, isinstance(source, Ours))
+    return MountSpec(str(source), container_spec, origin, required, refuse, propagation,
+                     isinstance(source, Ours), volume_nocopy)
 
 
 class MountPlan:
@@ -315,6 +318,7 @@ class ResolvedMount:
     #: A workspace bind: emit `--mount type=bind` (refuse-missing), never `-v`.
     bind_refuse_missing: bool = False
     bind_propagation: "str | None" = "rslave"
+    volume_nocopy: bool = False
 
 
 def _deeper(a, b):
@@ -355,6 +359,7 @@ def resolve(spec: MountSpec, topo: NodeTopology) -> "Optional[ResolvedMount]":
         return ResolvedMount(
             container_spec=spec.container_spec, volume=chosen.name,
             subpath=None if rel == "." else rel,
+            volume_nocopy=spec.volume_nocopy,
         )
     if isinstance(chosen, NodeBind):
         rel = os.path.relpath(spec.source, chosen.mount_point)
@@ -427,6 +432,8 @@ def emit(r: ResolvedMount, topo: NodeTopology) -> list:
         parts = ["type=volume", f"src={r.volume}", f"dst={dest}"]
         if r.subpath:
             parts.append(f"volume-subpath={r.subpath}")
+        if r.volume_nocopy:
+            parts.append("volume-nocopy")
         if readonly:
             parts.append("readonly")
         return ["--mount", ",".join(parts)]

@@ -172,6 +172,7 @@ def test_platform_runtime_scripts_pass_the_real_mount_authority_check(workspace,
     shims = [spec for spec in plan.specs() if spec.dest in targets]
     assert {spec.dest for spec in shims} == targets
     assert all(spec.container_spec.endswith(":ro") for spec in shims)
+    assert {spec.dest for spec in plan.specs() if spec.volume_nocopy} == targets
     _ask(workspace, mounts=shims)
 
 

@@ -2485,7 +2485,10 @@ def build_mount_plan(
     for filename, target in SESSION_RUNTIME_SCRIPTS.items():
         source = REPO_ROOT / "agents" / filename
         if source.is_file():
-            plan.set(mount_spec(machine_reach.Ours(source), f"{target}:ro", required=False), replace=False)
+            # The image already has a file at this destination. Docker 26
+            # tries to list the volume subpath as a directory when copying.
+            plan.set(mount_spec(machine_reach.Ours(source), f"{target}:ro",
+                                required=False, volume_nocopy=True), replace=False)
 
     # Platform snapshot when nothing claims /workspace/repo.
     if not plan.has_dest("/workspace/repo"):

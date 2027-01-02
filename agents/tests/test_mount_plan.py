@@ -115,6 +115,25 @@ def test_emit_volume_subpath_when_supported():
         "type=volume,src=autonomy-state,dst=/workspace/output,volume-subpath=agent-runs/x",
     ]
 
+
+def test_emit_volume_nocopy_for_a_read_only_file_over_an_image_file():
+    spec = mp.MountSpec("/app/agents/session-entrypoint.sh", "/usr/local/bin/autonomy-entrypoint.sh:ro",
+                        mp.Origin.NODE, volume_nocopy=True)
+    volume = mp.NodeVolume("autonomy-code", "/app", "/var/lib/docker/volumes/autonomy-code/_data")
+    topo = mp.NodeTopology(is_host_process=False, volumes=(volume,))
+    resolved = mp.resolve(spec, topo)
+    assert mp.emit(resolved, topo) == [
+        "--mount",
+        "type=volume,src=autonomy-code,dst=/usr/local/bin/autonomy-entrypoint.sh,"
+        "volume-subpath=agents/session-entrypoint.sh,volume-nocopy,readonly",
+    ]
+    older_topo = mp.NodeTopology(is_host_process=False, volumes=(volume,), volume_subpath=False)
+    assert mp.emit(mp.resolve(spec, older_topo), older_topo) == [
+        "--mount",
+        "type=bind,src=/var/lib/docker/volumes/autonomy-code/_data/agents/session-entrypoint.sh,"
+        "dst=/usr/local/bin/autonomy-entrypoint.sh,readonly",
+    ]
+
 def test_pre_1_45_host_path_bind_fallback():
     """Pre-1.45: bind the SPECIFIC subpath by the volume's cached host path —
     exposes only that subdir, never the whole volume (and no --mount type=volume)."""
