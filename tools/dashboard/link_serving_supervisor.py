@@ -71,6 +71,8 @@ from tools.graph.schemas.network_identity import (
     SERVE_CERT_SCOPE,
 )
 
+from tools.network.relaykit.close_codes import CAPACITY_RETRY_S, CLOSE_RELAY_CAPACITY
+
 logger = logging.getLogger(__name__)
 
 
@@ -1787,6 +1789,20 @@ class ServingSupervisor:
             self._last_served[org] = self._now()
             self._launch_exits.pop(org, None)
             return {"running": True, "reason": "already-running"}
+        # A deliberate capacity pause can outlast the startup watchdog.
+        # Honor only a current local status with a bounded next dial time.
+        if ctl_path and reachable and status.get("ok") is True:
+            tunnel = status.get("tunnel")
+            if isinstance(tunnel, dict):
+                last_disconnect = tunnel.get("last_disconnect")
+                retry_at = tunnel.get("next_retry_at")
+                if (
+                    isinstance(last_disconnect, dict)
+                    and last_disconnect.get("close_code") == CLOSE_RELAY_CAPACITY
+                    and type(retry_at) in (int, float)
+                    and -15 <= retry_at - self._now() <= CAPACITY_RETRY_S * 1.25
+                ):
+                    return {"running": True, "reason": "relay-at-capacity"}
         last_served = self._last_served.get(org)
         if last_served is not None:
             if self._now() - last_served < CONNECTOR_RECONNECT_TIMEOUT_S:

@@ -809,6 +809,27 @@ def test_watchdog_replaces_alive_child_that_never_serves(env):
     assert len(spawn.calls) == 2
 
 
+def test_capacity_wait_survives_the_startup_watchdog(env, monkeypatch):
+    clock = [1000.0]
+    supervisor = sup.ServingSupervisor(now=lambda: clock[0])
+    proc = type("Proc", (), {"_ctl_path": "/fixture/control"})()
+    status = {
+        "ok": True,
+        "serving": False,
+        "tunnel": {
+            "last_disconnect": {"close_code": sup.CLOSE_RELAY_CAPACITY},
+            "next_retry_at": 1060.0,
+        },
+    }
+    monkeypatch.setattr(sup, "_probe_ctl_status", lambda path: status)
+    clock[0] = 1045.0
+    assert supervisor._live_process_state(ORG, proc) == {
+        "running": True, "reason": "relay-at-capacity",
+    }
+    clock[0] = 1076.0
+    assert supervisor._live_process_state(ORG, proc) is None
+
+
 def test_watchdog_leaves_reconnect_to_child_after_it_has_served(env):
     _provision_serve_cert(env)
     _put_grant()
